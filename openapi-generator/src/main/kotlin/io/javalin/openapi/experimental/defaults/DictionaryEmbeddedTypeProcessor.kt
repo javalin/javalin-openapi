@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import io.javalin.openapi.experimental.EmbeddedTypeProcessor
 import io.javalin.openapi.experimental.EmbeddedTypeProcessorContext
 import io.javalin.openapi.experimental.StructureType.DICTIONARY
-import io.javalin.openapi.experimental.processor.shared.createObjectNode
+import io.javalin.openapi.experimental.processor.generators.addReference
 
 class DictionaryEmbeddedTypeProcessor : EmbeddedTypeProcessor {
 
@@ -14,27 +14,13 @@ class DictionaryEmbeddedTypeProcessor : EmbeddedTypeProcessor {
         }
 
         context.scheme.put("type", "object")
-        val additionalProperties = createObjectNode()
-        val additionalType = context.type.generics[1]
-        val additionalContext = context.copy(
-            scheme = additionalProperties,
-            type = additionalType,
+        val result = context.parentContext.typeSchemaGenerator.createEmbeddedTypeDescription(
+            type = context.type.generics[1],
+            inlineRefs = context.inlineRefs,
+            requiresNonNulls = context.requiresNonNulls,
         )
-        val handled = context.parentContext.embeddedTypeProcessors.any {
-            it.process(additionalContext)
-        }
-
-        if (!handled) {
-            context.parentContext.typeSchemaGenerator.addType(
-                scheme = additionalProperties,
-                type = additionalType,
-                inlineRefs = context.inlineRefs,
-                references = context.references,
-                requiresNonNulls = context.requiresNonNulls,
-            )
-        }
-
-        context.scheme.set<JsonNode>("additionalProperties", additionalProperties)
+        result.references.forEach { context.references.addReference(it) }
+        context.scheme.set<JsonNode>("additionalProperties", result.json)
         return true
     }
 }

@@ -16,7 +16,7 @@ You only need the annotation processor and the specification module - no Javalin
 
 ```kotlin [Gradle (Kotlin)]
 dependencies {
-    val openapi = "7.3.0-RC.1"
+    val openapi = "7.2.4"
 
     annotationProcessor("io.javalin.community.openapi:openapi-annotation-processor:$openapi")
     implementation("io.javalin.community.openapi:openapi-specification:$openapi")
@@ -25,7 +25,7 @@ dependencies {
 
 ```kotlin [Gradle (Kotlin) with Kapt]
 dependencies {
-    val openapi = "7.3.0-RC.1"
+    val openapi = "7.2.4"
 
     kapt("io.javalin.community.openapi:openapi-annotation-processor:$openapi")
     implementation("io.javalin.community.openapi:openapi-specification:$openapi")
@@ -39,7 +39,7 @@ plugins {
 }
 
 dependencies {
-    val openapi = "7.3.0-RC.1"
+    val openapi = "7.2.4"
 
     ksp("io.javalin.community.openapi:openapi-ksp:$openapi")
     implementation("io.javalin.community.openapi:openapi-specification:$openapi")
@@ -51,7 +51,7 @@ dependencies {
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>openapi-specification</artifactId>
-        <version>7.3.0-RC.1</version>
+        <version>7.2.4</version>
     </dependency>
 </dependencies>
 
@@ -65,7 +65,7 @@ dependencies {
                     <path>
                         <groupId>io.javalin.community.openapi</groupId>
                         <artifactId>openapi-annotation-processor</artifactId>
-                        <version>7.3.0-RC.1</version>
+                        <version>7.2.4</version>
                     </path>
                 </annotationProcessorPaths>
             </configuration>
@@ -88,7 +88,7 @@ dependencies {
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>openapi-specification</artifactId>
-        <version>7.3.0-RC.1</version>
+        <version>7.2.4</version>
     </dependency>
 </dependencies>
 
@@ -112,7 +112,7 @@ dependencies {
                             <annotationProcessorPath>
                                 <groupId>io.javalin.community.openapi</groupId>
                                 <artifactId>openapi-annotation-processor</artifactId>
-                                <version>7.3.0-RC.1</version>
+                                <version>7.2.4</version>
                             </annotationProcessorPath>
                         </annotationProcessorPaths>
                     </configuration>

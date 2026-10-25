@@ -19,7 +19,7 @@ repositories {
 }
 
 dependencies {
-    val openapi = "7.3.0-RC.1"
+    val openapi = "7.2.4"
 
     annotationProcessor("io.javalin.community.openapi:openapi-annotation-processor:$openapi")
     implementation("io.javalin.community.openapi:javalin-openapi-plugin:$openapi")
@@ -36,7 +36,7 @@ plugins {
 }
 
 dependencies {
-    val openapi = "7.3.0-RC.1"
+    val openapi = "7.2.4"
 
     kapt("io.javalin.community.openapi:openapi-annotation-processor:$openapi")
     implementation("io.javalin.community.openapi:javalin-openapi-plugin:$openapi")
@@ -52,7 +52,7 @@ plugins {
 }
 
 dependencies {
-    val openapi = "7.3.0-RC.1"
+    val openapi = "7.2.4"
 
     ksp("io.javalin.community.openapi:openapi-ksp:$openapi")
     implementation("io.javalin.community.openapi:javalin-openapi-plugin:$openapi")
@@ -71,19 +71,19 @@ ksp {
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-openapi-plugin</artifactId>
-        <version>7.3.0-RC.1</version>
+        <version>7.2.4</version>
     </dependency>
     <!-- Optional: Swagger UI -->
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-swagger-plugin</artifactId>
-        <version>7.3.0-RC.1</version>
+        <version>7.2.4</version>
     </dependency>
     <!-- Optional: ReDoc -->
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-redoc-plugin</artifactId>
-        <version>7.3.0-RC.1</version>
+        <version>7.2.4</version>
     </dependency>
 </dependencies>
 
@@ -97,7 +97,7 @@ ksp {
                     <path>
                         <groupId>io.javalin.community.openapi</groupId>
                         <artifactId>openapi-annotation-processor</artifactId>
-                        <version>7.3.0-RC.1</version>
+                        <version>7.2.4</version>
                     </path>
                 </annotationProcessorPaths>
             </configuration>
@@ -120,19 +120,19 @@ ksp {
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-openapi-plugin</artifactId>
-        <version>7.3.0-RC.1</version>
+        <version>7.2.4</version>
     </dependency>
     <!-- Optional: Swagger UI -->
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-swagger-plugin</artifactId>
-        <version>7.3.0-RC.1</version>
+        <version>7.2.4</version>
     </dependency>
     <!-- Optional: ReDoc -->
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-redoc-plugin</artifactId>
-        <version>7.3.0-RC.1</version>
+        <version>7.2.4</version>
     </dependency>
 </dependencies>
 
@@ -156,7 +156,7 @@ ksp {
                             <annotationProcessorPath>
                                 <groupId>io.javalin.community.openapi</groupId>
                                 <artifactId>openapi-annotation-processor</artifactId>
-                                <version>7.3.0-RC.1</version>
+                                <version>7.2.4</version>
                             </annotationProcessorPath>
                         </annotationProcessorPaths>
                     </configuration>

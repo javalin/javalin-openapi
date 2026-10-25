@@ -43,8 +43,8 @@ class OpenApiSchemaGenerator(
                     operationId(generateOperationId(method, route).takeIf { it != NULL_STRING })
 
                     buildParameters(route)
-                    buildRequestBody(route.requestBody)
-                    buildResponses(route.responses)
+                    requestBody { buildRequestBody(route.requestBody) }
+                    responses { buildResponses(route.responses) }
                     buildCallbacks(route.callbacks)
 
                     if (route.deprecated) {
@@ -104,37 +104,33 @@ class OpenApiSchemaGenerator(
         }
     }
 
-    private fun OperationBuilder.buildRequestBody(requestBody: OpenApiRequestBodyDefinition?) {
+    private fun RequestBodyBuilder.buildRequestBody(requestBody: OpenApiRequestBodyDefinition?) {
         if (requestBody == null) {
             return
         }
-        requestBody {
-            description(requestBody.description)
-            content { addResolvedContent(requestBody.content) }
-            if (requestBody.required) {
-                required(true)
-            }
+        description(requestBody.description)
+        content { addResolvedContent(requestBody.content) }
+        if (requestBody.required) {
+            required(true)
         }
     }
 
-    private fun OperationBuilder.buildResponses(responses: List<OpenApiResponseDefinition>) {
-        responses {
-            for (response in responses.sortedBy { it.status }) {
-                response(response.status) {
-                    description(descriptionOf(response))
-                    content { addResolvedContent(response.content) }
-                    headers {
-                        response.headers.forEach { header ->
-                            header(
-                                name = header.name,
-                                schema = createTypeDescriptionWithReferences(header.type),
-                                description = header.description,
-                                required = header.required,
-                                deprecated = header.deprecated,
-                                allowEmptyValue = header.allowEmptyValue,
-                                example = header.example,
-                            )
-                        }
+    private fun ResponsesBuilder.buildResponses(responses: List<OpenApiResponseDefinition>) {
+        for (response in responses.sortedBy { it.status }) {
+            response(response.status) {
+                description(descriptionOf(response))
+                content { addResolvedContent(response.content) }
+                headers {
+                    response.headers.forEach { header ->
+                        header(
+                            name = header.name,
+                            schema = createTypeDescriptionWithReferences(header.type),
+                            description = header.description,
+                            required = header.required,
+                            deprecated = header.deprecated,
+                            allowEmptyValue = header.allowEmptyValue,
+                            example = header.example,
+                        )
                     }
                 }
             }
@@ -155,22 +151,8 @@ class OpenApiSchemaGenerator(
                 ) {
                     summary(callback.summary)
                     description(callback.description)
-                    val callbackBody = callback.requestBody
-                    requestBody {
-                        description(callbackBody?.description)
-                        content { addResolvedContent(callbackBody?.content.orEmpty()) }
-                        if (callbackBody?.required == true) {
-                            required(true)
-                        }
-                    }
-                    responses {
-                        for (response in callback.responses.sortedBy { it.status }) {
-                            response(response.status) {
-                                description(descriptionOf(response))
-                                content { addResolvedContent(response.content) }
-                            }
-                        }
-                    }
+                    requestBody { buildRequestBody(callback.requestBody) }
+                    responses { buildResponses(callback.responses) }
                 }
             }
         }

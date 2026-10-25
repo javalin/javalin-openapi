@@ -27,6 +27,7 @@ class SchemaParityTest {
         package parity
 
         import io.javalin.openapi.*
+        import java.util.Optional
         import kotlin.reflect.KClass
 
         @CustomAnnotation
@@ -66,10 +67,41 @@ class SchemaParityTest {
 
         class Child(val id: Int)
 
+        @JsonSchema(requireNonNulls = false)
+        class OptionalValues(
+            val direct: Optional<String>,
+            val listed: List<Optional<String>>,
+            val mapped: Map<String, Optional<String>>,
+            val nested: Map<String, List<Optional<String>>>,
+            val objects: List<Optional<Child>>,
+            val mappedObjects: Map<String, Optional<Child>>,
+            @get:OpenApiDescription("Container description")
+            val described: Map<String, Optional<String>>,
+        )
+
         @OpenApi(
             path = "/users/{id}",
             pathParams = [OpenApiParam(name = "id", type = Int::class)],
-            responses = [OpenApiResponse(status = "200", content = [OpenApiContent(Properties::class)])],
+            responses = [OpenApiResponse(
+                status = "200",
+                content = [OpenApiContent(Properties::class)],
+                headers = [OpenApiParam(name = "X-Result", type = Int::class, description = "Result count")],
+            )],
+            callbacks = [OpenApiCallback(
+                name = "event",
+                url = "{${'$'}{'$'}request.query.callbackUrl}",
+                method = HttpMethod.POST,
+                requestBody = OpenApiRequestBody(content = []),
+                responses = [OpenApiResponse(
+                    status = "200",
+                    content = [OpenApiContent(Properties::class)],
+                    headers = [OpenApiParam(name = "X-Result", type = Int::class, description = "Result count")],
+                )],
+            )],
+        )
+        @OpenApi(
+            path = "/optionals",
+            responses = [OpenApiResponse(status = "200", content = [OpenApiContent(OptionalValues::class)])],
         )
         class Endpoint
 
@@ -239,8 +271,7 @@ class SchemaParityTest {
         assertThat(schema.path("entries")).containsExactly(expected)
     }
 
-    @Test
-    fun `route annotations and referenced components produce the same document`() {
+    private fun document(): JsonNode {
         val resource = "openapi-plugin/openapi-default.json"
         val apDocument = jsonMapper.readTree(ap.resources.resolve(resource))
         val kspDocument = jsonMapper.readTree(ksp.resources.resolve(resource))
@@ -253,6 +284,74 @@ class SchemaParityTest {
 
         assertThat(kspDocument).isEqualTo(apDocument)
         assertThat(runtimeDocument).isEqualTo(apDocument)
+        return apDocument
+    }
+
+    @Test
+    fun `callback responses retain the same headers and content as ordinary responses`() {
+        val operation = document().path("paths").path("/users/{id}").path("get")
+        val response = operation.path("responses").path("200")
+        val callbackResponse =
+            operation
+                .path("callbacks")
+                .path("event")
+                .path($$"{$request.query.callbackUrl}")
+                .path("post")
+                .path("responses")
+                .path("200")
+
+        assertThat(callbackResponse.path("headers").path("X-Result")).isEqualTo(jsonMapper.readTree(
+            // language=json
+            """{"schema":{"type":"integer","format":"int32"},"description":"Result count"}"""
+        ))
+        assertThat(callbackResponse).isEqualTo(response)
+    }
+
+    @Test
+    fun `nested optionals unwrap in standalone schemas across backends`() {
+        val properties = schema("OptionalValues").path("properties")
+        val nullableString = jsonMapper.readTree(
+            // language=json
+            """{"type":["string","null"]}"""
+        )
+
+        assertThat(properties.path("direct")).isEqualTo(nullableString)
+        assertThat(properties.path("listed").path("items")).isEqualTo(nullableString)
+        assertThat(properties.path("mapped").path("additionalProperties")).isEqualTo(nullableString)
+        assertThat(properties.path("nested").path("additionalProperties").path("items")).isEqualTo(nullableString)
+        assertThat(properties.path("described").path("description").asText()).isEqualTo("Container description")
+        assertThat(properties.path("described").path("additionalProperties")).isEqualTo(nullableString)
+        val nullableChild = jsonMapper.readTree(
+            // language=json
+            """{"type":["object","null"],"properties":{"id":{"type":"integer","format":"int32"}}}"""
+        )
+        assertThat(properties.path("objects").path("items")).isEqualTo(nullableChild)
+        assertThat(properties.path("mappedObjects").path("additionalProperties")).isEqualTo(nullableChild)
+    }
+
+    @Test
+    fun `nested optionals retain nullable component references across backends`() {
+        val schemas = document().path("components").path("schemas")
+        val properties = schemas.path("OptionalValues").path("properties")
+        val nullableString = jsonMapper.readTree(
+            // language=json
+            """{"type":["string","null"]}"""
+        )
+        val nullableReference = jsonMapper.readTree(
+            // language=json
+            $$"""{"anyOf":[{"$ref":"#/components/schemas/Child"},{"type":"null"}]}"""
+        )
+
+        assertThat(properties.path("listed").path("items")).isEqualTo(nullableString)
+        assertThat(properties.path("mapped").path("additionalProperties")).isEqualTo(nullableString)
+        assertThat(properties.path("objects").path("items")).isEqualTo(nullableReference)
+        assertThat(properties.path("mappedObjects").path("additionalProperties")).isEqualTo(nullableReference)
+        assertThat(schemas.has("Optional")).isFalse()
+    }
+
+    @Test
+    fun `route annotations and referenced components produce the same document`() {
+        val apDocument = document()
         val operation = apDocument.path("paths").path("/users/{id}").path("get")
         assertThat(operation.path("parameters")[0].path("required").asBoolean()).isTrue()
         val responseSchema = operation.path("responses").path("200").path("content").path("application/json").path("schema")
