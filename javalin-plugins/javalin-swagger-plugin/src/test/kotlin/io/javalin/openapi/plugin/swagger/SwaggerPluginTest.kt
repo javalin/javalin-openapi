@@ -24,6 +24,12 @@ internal class SwaggerPluginTest {
     }
 
     @Test
+    fun `Swagger only sends credentials when enabled`() {
+        assertThat(swaggerPage { }).contains("withCredentials: false")
+        assertThat(swaggerPage { withCredentials() }).contains("withCredentials: true")
+    }
+
+    @Test
     fun `should properly host swagger ui`() {
         val app = Javalin.start {
             it.jetty.port = 0
