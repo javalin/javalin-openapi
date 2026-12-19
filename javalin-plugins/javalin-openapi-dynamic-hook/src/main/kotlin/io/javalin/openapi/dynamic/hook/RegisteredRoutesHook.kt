@@ -2,6 +2,7 @@ package io.javalin.openapi.dynamic.hook
 
 import io.javalin.openapi.OpenApiPluginRouteHandler
 import io.javalin.openapi.dynamic.ReflectionSchemaContext
+import io.javalin.openapi.formatOpenApiPath
 import io.javalin.openapi.plugin.OpenApiHook
 import io.javalin.openapi.plugin.OpenApiHookContext
 import io.javalin.router.Endpoint
@@ -54,16 +55,17 @@ class RegisteredRoutesHook @JvmOverloads constructor(
                 continue
             }
 
-            val path = toOpenApiPath(endpoint.path)
+            val path = formatOpenApiPath(endpoint.path)
             val method = endpoint.method.name().lowercase()
-            val pathParams = PATH_PARAM.findAll(endpoint.path).map { it.groupValues[1] }.toList()
             val metadata = endpoint.metadata(OpenApiMetadata::class.java)
             val operationAlreadyDocumented = context.builder.hasOperation(path, method)
 
-            if (metadata == null && operationAlreadyDocumented) {
-                continue
+            when {
+                operationAlreadyDocumented && metadata == null -> continue
+                !operationAlreadyDocumented && context.builder.wasDeclared(path, method) -> continue
             }
 
+            val pathParams = PATH_PARAM.findAll(path).map { it.groupValues[1] }.toList()
             context.builder.path(path).operation(method) {
                 if (!operationAlreadyDocumented && pathParams.isNotEmpty()) {
                     parameters {
@@ -73,21 +75,17 @@ class RegisteredRoutesHook @JvmOverloads constructor(
                     }
                 }
 
-                if (!operationAlreadyDocumented) {
+                metadata?.configure(this)
+                if (!operationAlreadyDocumented && !hasResponses()) {
                     responses { response("200") { description("OK") } }
                 }
-                metadata?.configure(this)
             }
         }
 
         context.builder.resolveComponentReferences { type -> schemaContext.componentSchema(type) }
     }
 
-    private fun toOpenApiPath(path: String): String =
-        path.replace(ANGLE_PARAM) { "{${it.groupValues[1]}}" }
-
     private companion object {
-        private val PATH_PARAM = Regex("[{<]([^}>]+)[}>]")
-        private val ANGLE_PARAM = Regex("<([^>]+)>")
+        private val PATH_PARAM = Regex("[{]([^}]+)}")
     }
 }

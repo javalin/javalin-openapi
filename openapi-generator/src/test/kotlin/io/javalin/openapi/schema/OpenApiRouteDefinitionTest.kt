@@ -6,13 +6,9 @@ import io.javalin.introspection.ClassDefinition
 import io.javalin.introspection.EnumConstant
 import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.PropertyProjection
+import io.javalin.introspection.TypeIntrospector
 import io.javalin.openapi.NULL_CLASS
-import io.javalin.openapi.experimental.EmbeddedTypeProcessor
-import io.javalin.openapi.experimental.OpenApiType
-import io.javalin.openapi.experimental.SchemaGenerationContext
-import io.javalin.openapi.experimental.SimpleType
-import io.javalin.openapi.experimental.StructureType
-import io.javalin.openapi.experimental.processor.generators.TypeSchemaGenerator
+import io.javalin.openapi.experimental.IntrospectorSchemaContext
 import io.javalin.openapi.experimental.processor.shared.jsonMapper
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -36,7 +32,7 @@ internal class OpenApiRouteDefinitionTest {
     fun `schemas resolved content properties without an unused fallback type`() {
         val source = StubClassDefinition()
 
-        val json = OpenApiSchemaGenerator(TestSchemaContext(), "API", "1.0").generateSchema(
+        val json = OpenApiSchemaGenerator(context = TestSchemaContext(), title = "API", version = "1.0").generateSchema(
             listOf(
                 mapOf(
                     "path" to "/owners",
@@ -87,35 +83,34 @@ internal class OpenApiRouteDefinitionTest {
         @OptIn(InternalIntrospectionApi::class)
         override val source: Any = Unit
 
-        override fun isEnum(): Boolean = false
-        override fun getEnumConstants(): List<EnumConstant> = emptyList()
-        override fun getProperties(): List<PropertyProjection> = emptyList()
-        override fun getAnnotations(): AnnotationSet = error("Not used by route definition decoding")
+        override fun isEnum(): Boolean =
+            false
+
+        override fun getEnumConstants(): List<EnumConstant> =
+            emptyList()
+
+        override fun getProperties(): List<PropertyProjection> =
+            emptyList()
+
+        override fun getAnnotations(): AnnotationSet =
+            EmptyAnnotations
     }
 
-    private class TestSchemaContext : SchemaGenerationContext {
-        override val typeSchemaGenerator: TypeSchemaGenerator = TypeSchemaGenerator(this)
-        override val simpleTypeMappings: Map<String, SimpleType> = emptyMap()
-        override val embeddedTypeProcessors: List<EmbeddedTypeProcessor> = emptyList()
-
-        override fun isEnum(type: OpenApiType): Boolean = false
-        override fun annotationsOf(type: OpenApiType): AnnotationSet = EmptyAnnotations
-        override fun propertiesOf(type: OpenApiType): List<PropertyProjection> = emptyList()
-        override fun enumConstantsOf(type: OpenApiType): List<EnumConstant> = emptyList()
-
-        override fun toOpenApiType(raw: ClassDefinition): OpenApiType =
-            OpenApiType(
-                simpleName = raw.simpleName,
-                fullName = raw.fullName,
-                generics = raw.generics.map(::toOpenApiType),
-                structureType = StructureType.valueOf(raw.structureType.name),
-            )
+    private class TestSchemaContext : IntrospectorSchemaContext() {
+        override val introspector = TypeIntrospector { StubClassDefinition() }
     }
 
     private object EmptyAnnotations : AnnotationSet {
-        override fun all(): List<AnnotationProjection> = emptyList()
-        override fun find(type: Class<out Annotation>): AnnotationProjection? = null
-        override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> = emptyList()
-        override fun contains(simpleName: String): Boolean = false
+        override fun all(): List<AnnotationProjection> =
+            emptyList()
+
+        override fun find(type: Class<out Annotation>): AnnotationProjection? =
+            null
+
+        override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> =
+            emptyList()
+
+        override fun contains(simpleName: String): Boolean =
+            false
     }
 }

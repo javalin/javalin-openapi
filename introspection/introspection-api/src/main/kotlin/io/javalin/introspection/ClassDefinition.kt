@@ -5,6 +5,7 @@ abstract class ClassDefinition(
     val fullName: String,
     val generics: List<ClassDefinition> = emptyList(),
     val structureType: StructureType = StructureType.DEFAULT,
+    val primitiveName: String? = null,
 ) {
 
     @InternalIntrospectionApi
@@ -18,11 +19,38 @@ abstract class ClassDefinition(
 
     abstract fun getAnnotations(): AnnotationSet
 
+    val depth: Int
+        get() = 1 + (generics.maxOfOrNull { it.depth } ?: 0)
+
     override fun toString(): String =
         when {
             generics.isEmpty() -> fullName
             else -> "$fullName<${generics.joinToString(", ")}>"
         }
+}
+
+class ArrayDefinition(
+    item: ClassDefinition,
+    @property:InternalIntrospectionApi
+    override val source: Any,
+    fullName: String = "${item.primitiveName ?: item.fullName}[]",
+) : ClassDefinition(
+    simpleName = fullName.substringAfterLast('.'),
+    fullName = fullName,
+    generics = listOf(item),
+    structureType = StructureType.ARRAY,
+) {
+    override fun isEnum(): Boolean =
+        false
+
+    override fun getEnumConstants(): List<EnumConstant> =
+        emptyList()
+
+    override fun getProperties(): List<PropertyProjection> =
+        emptyList()
+
+    override fun getAnnotations(): AnnotationSet =
+        EmptyAnnotationSet
 }
 
 enum class StructureType {

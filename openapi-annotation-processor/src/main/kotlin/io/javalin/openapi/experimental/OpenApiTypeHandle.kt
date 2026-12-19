@@ -1,17 +1,13 @@
 package io.javalin.openapi.experimental
 
+import io.javalin.introspection.InternalIntrospectionApi
 import javax.lang.model.element.Element
+import javax.lang.model.type.DeclaredType
 import javax.lang.model.type.TypeMirror
 
-data class OpenApiTypeHandle(
-    val mirror: TypeMirror,
-    val source: Element,
-)
-
-@OptIn(InternalOpenApiTypeApi::class)
+@OptIn(InternalIntrospectionApi::class)
 val OpenApiType.mirror: TypeMirror
-    get() = (handle as OpenApiTypeHandle).mirror
+    get() = requireNotNull(definition).source as TypeMirror
 
-@OptIn(InternalOpenApiTypeApi::class)
 val OpenApiType.source: Element
-    get() = (handle as OpenApiTypeHandle).source
+    get() = (mirror as DeclaredType).asElement()

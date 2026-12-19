@@ -4,11 +4,15 @@ class PropertyProjection(
     val name: String,
     val type: ClassDefinition,
     val accessor: Accessor,
-    val nullable: Boolean,
+    val nullable: Boolean? = when {
+        type.primitiveName != null -> false
+        else -> null
+    },
     val visibility: MemberVisibility,
     val transient: Boolean,
     val annotations: AnnotationSet,
-    @property:InternalIntrospectionApi val source: Any,
+    @property:InternalIntrospectionApi
+    val source: Any,
 )
 
 enum class Accessor { FIELD, GETTER, RECORD_COMPONENT }

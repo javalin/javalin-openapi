@@ -195,7 +195,7 @@ private data class PropertyShape(
     val typeStructure: StructureType,
     val typeGenerics: List<String>,
     val accessor: Accessor,
-    val nullable: Boolean,
+    val nullable: Boolean?,
     val visibility: MemberVisibility,
     val transient: Boolean,
 )
@@ -223,7 +223,7 @@ private fun ClassDefinition.toShape(): TypeShape =
             .sortedBy { "${it.accessor}:${it.name}" },
     )
 
-class Address(val city: String, val zip: String)
+open class Address(val city: String, val zip: String)
 
 enum class Color { RED, GREEN }
 

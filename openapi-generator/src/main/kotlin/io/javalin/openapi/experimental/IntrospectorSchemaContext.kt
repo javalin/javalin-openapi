@@ -32,18 +32,13 @@ abstract class IntrospectorSchemaContext(
         typeSchemaGenerator.createEmbeddedTypeDescription(introspect(nativeType))
 
     override fun toOpenApiType(raw: RawType): OpenApiType {
-        val customName = raw.getAnnotations().find(OpenApiName::class.java)?.get("value")?.asString()
-        val packageName = raw.fullName.substringBeforeLast('.', "")
+        val customName = raw.customName()
         return OpenApiType(
             simpleName = customName ?: raw.simpleName,
-            fullName = when {
-                customName == null -> raw.fullName
-                packageName.isEmpty() -> customName
-                else -> "$packageName.$customName"
-            },
+            fullName = raw.schemaName(customName),
             generics = raw.generics.map { toOpenApiType(it) },
             structureType = StructureType.valueOf(raw.structureType.name),
-            handle = raw,
+            definition = raw,
         )
     }
 
@@ -74,4 +69,16 @@ abstract class IntrospectorSchemaContext(
 }
 
 private val OpenApiType.raw: RawType
-    @OptIn(InternalOpenApiTypeApi::class) get() = handle as RawType
+    get() = requireNotNull(definition)
+
+private fun RawType.customName(): String? =
+    getAnnotations().find(OpenApiName::class.java)?.get("value")?.asString()
+
+internal fun RawType.schemaName(customName: String? = customName()): String {
+    val packageName = fullName.substringBeforeLast('.', "")
+    return when {
+        customName == null -> fullName
+        packageName.isEmpty() -> customName
+        else -> "$packageName.$customName"
+    }
+}

@@ -10,7 +10,7 @@
 
     <properties>
         <javalin.version>7.3.0</javalin.version>
-        <javalin.openapi.version>7.3.0</javalin.openapi.version>
+        <javalin.openapi.version>7.3.1-RC.1</javalin.openapi.version>
         <kotlin.version>2.1.0</kotlin.version>
     </properties>
 
@@ -100,6 +100,11 @@
                 <groupId>org.jetbrains.kotlin</groupId>
                 <artifactId>kotlin-maven-plugin</artifactId>
                 <version>${kotlin.version}</version>
+                <configuration>
+                    <sourceDirs>
+                        <sourceDir>src/main/kotlin</sourceDir>
+                    </sourceDirs>
+                </configuration>
                 <executions>
                     <execution>
                         <id>kapt</id>
@@ -107,9 +112,6 @@
                             <goal>kapt</goal>
                         </goals>
                         <configuration>
-                            <sourceDirs>
-                                <sourceDir>src/main/kotlin</sourceDir>
-                            </sourceDirs>
                             <annotationProcessorPaths>
                                 <annotationProcessorPath>
                                     <groupId>io.javalin.community.openapi</groupId>

@@ -11,4 +11,16 @@ dependencies {
     testImplementation(libs.junit.jupiter.engine)
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.assertj.core)
+    testImplementation(gradleTestKit())
+}
+
+tasks.test {
+    val processor = sourceSets.main.get().runtimeClasspath
+    inputs.files(processor)
+    systemProperty("kotlinVersion", libs.versions.kotlin.get())
+    systemProperty("kspVersion", libs.versions.ksp.get())
+    systemProperty("gradleHome", gradle.gradleUserHomeDir)
+    doFirst {
+        systemProperty("processorClasspath", processor.asPath)
+    }
 }

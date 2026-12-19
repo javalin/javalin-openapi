@@ -14,8 +14,12 @@ import net.javacrumbs.jsonunit.assertj.JsonAssertions.json
 import net.javacrumbs.jsonunit.assertj.assertThatJson
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.Path
+import javax.annotation.processing.RoundEnvironment
+import javax.lang.model.element.TypeElement
 import javax.tools.JavaFileObject
 import javax.tools.SimpleJavaFileObject
 import javax.tools.ToolProvider
@@ -32,6 +36,24 @@ internal class OpenApiAnnotationTest : OpenApiAnnotationProcessorSpecification()
             .isObject
             .containsEntry("openapi", "3.1.0")
             .containsEntry("info", json("""{ "title":"", "version": "" }"""))
+    }
+
+    @Test
+    fun should_keep_interleaved_compilations_independent(@TempDir output: Path, @TempDir nested: Path) {
+        val processor = object : OpenApiAnnotationProcessor() {
+            override fun process(annotations: Set<TypeElement>, roundEnv: RoundEnvironment): Boolean {
+                if (roundEnv.processingOver()) {
+                    compileRoutes(output = nested, processor = OpenApiAnnotationProcessor())
+                }
+                return super.process(annotations, roundEnv)
+            }
+        }
+
+        compileRoutes(output = output, processor = processor)
+        for (dir in listOf(output, nested)) {
+            assertThat(dir.resolve("openapi-plugin/openapi-default.json")).isRegularFile()
+            assertThat(dir.resolve("json-schemes/index")).isRegularFile()
+        }
     }
 
     @OpenApi(
@@ -86,7 +108,7 @@ internal class OpenApiAnnotationTest : OpenApiAnnotationProcessorSpecification()
     fun should_generate_operation_id_from_path_with_parameters() =
         withOpenApi("should_generate_operation_id_from_path_with_parameters") {
         assertThatJson(it)
-            .inPath("$.paths['/api/panda/{pandaId}/name/<startsWith>'].get.operationId")
+            .inPath("$.paths['/api/panda/{pandaId}/name/{startsWith}'].get.operationId")
             .isString
             .isEqualTo("getApiPandaByPandaIdNameByStartsWith")
     }
@@ -192,9 +214,46 @@ internal class OpenApiAnnotationTest : OpenApiAnnotationProcessorSpecification()
     }
 
     @Test
-    fun should_process_java_repeatable_open_api_annotations() {
+    fun should_process_java_repeatable_open_api_annotations(@TempDir output: Path) {
+        compileRoutes(output = output, processor = OpenApiAnnotationProcessor())
+
+        val document = Files.readString(output.resolve("openapi-plugin/openapi-default.json"))
+        assertThatJson(document).inPath("$.paths").isObject
+            .containsKey("/first")
+            .containsKey("/second")
+        assertThatJson(document).inPath("$.paths['/first']").isObject.containsKey("get")
+        assertThatJson(document).inPath("$.paths['/second']").isObject.containsKey("post")
+    }
+
+    @Test
+    fun should_include_routes_and_standalone_schemas_from_later_rounds(@TempDir output: Path) {
+        val processor = object : OpenApiAnnotationProcessor() {
+            override fun process(annotations: Set<TypeElement>, roundEnv: RoundEnvironment): Boolean {
+                if (roundEnv.rootElements.any { it.simpleName.contentEquals("RepeatableRoutes") }) {
+                    context.env.filer.createSourceFile("app.Later").openWriter().use {
+                        it.write(
+                            """
+                            package app;
+                            @io.javalin.openapi.OpenApi(path = "/later", versions = {"default", "v2"})
+                            @io.javalin.openapi.JsonSchema
+                            class Later {}
+                            """.trimIndent()
+                        )
+                    }
+                }
+                return super.process(annotations, roundEnv)
+            }
+        }
+        compileRoutes(output = output, processor = processor)
+
+        val document = Files.readString(output.resolve("openapi-plugin/openapi-default.json"))
+        assertThatJson(document).inPath("$.paths").isObject.containsKeys("/first", "/second", "/later")
+        assertThat(Files.readAllLines(output.resolve("openapi-plugin/.index"))).containsExactly("openapi-default.json", "openapi-v2.json")
+        assertThat(Files.readAllLines(output.resolve("json-schemes/index"))).containsExactly("app.RepeatableRoutes", "app.Later")
+    }
+
+    private fun compileRoutes(output: Path, processor: OpenApiAnnotationProcessor) {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A JDK is required (no system Java compiler)" }
-        val output = Files.createTempDirectory("openapi-repeatable")
         val source = object : SimpleJavaFileObject(URI.create("string:///app/RepeatableRoutes.java"), JavaFileObject.Kind.SOURCE) {
             override fun getCharContent(ignoreEncodingErrors: Boolean): CharSequence =
                 """
@@ -203,6 +262,7 @@ internal class OpenApiAnnotationTest : OpenApiAnnotationProcessorSpecification()
                 import io.javalin.openapi.HttpMethod;
                 import io.javalin.openapi.OpenApi;
 
+                @io.javalin.openapi.JsonSchema
                 class RepeatableRoutes {
                     @OpenApi(path = "/first", methods = HttpMethod.GET)
                     @OpenApi(path = "/second", methods = HttpMethod.POST)
@@ -217,16 +277,8 @@ internal class OpenApiAnnotationTest : OpenApiAnnotationProcessorSpecification()
             "-s", output.resolve("generated").toString(),
         )
         val task = compiler.getTask(null, null, null, options, null, listOf(source))
-        task.setProcessors(listOf(OpenApiAnnotationProcessor()))
-
+        task.setProcessors(listOf(processor))
         assertThat(task.call()).isTrue()
-
-        val document = Files.readString(output.resolve("openapi-plugin/openapi-default.json"))
-        assertThatJson(document).inPath("$.paths").isObject
-            .containsKey("/first")
-            .containsKey("/second")
-        assertThatJson(document).inPath("$.paths['/first']").isObject.containsKey("get")
-        assertThatJson(document).inPath("$.paths['/second']").isObject.containsKey("post")
     }
 
 }

@@ -7,19 +7,23 @@ import io.javalin.openapi.ApiKeyAuth
 import io.javalin.openapi.BasicAuth
 import io.javalin.openapi.BearerAuth
 import io.javalin.openapi.CookieAuth
+import io.javalin.openapi.HttpMethod
 import io.javalin.openapi.OAuth2
+import io.javalin.openapi.OpenApiExampleProperty
 import io.javalin.openapi.OpenApiInfo
 import io.javalin.openapi.OpenApiServer
 import io.javalin.openapi.OpenID
 import io.javalin.openapi.Security
 import io.javalin.openapi.SecurityScheme
+import io.javalin.openapi.experimental.CustomProperty
 import io.javalin.openapi.experimental.OpenApiType
 import io.javalin.openapi.experimental.mergeExtraFrom
+import io.javalin.openapi.experimental.processor.generators.ExampleGenerator.toJson
 import io.javalin.openapi.experimental.processor.generators.ResultScheme
+import io.javalin.openapi.experimental.processor.generators.toExampleProperty
 import io.javalin.openapi.experimental.processor.shared.createArrayNode
 import io.javalin.openapi.experimental.processor.shared.createObjectNode
 import io.javalin.openapi.experimental.processor.shared.jsonMapper
-import java.util.TreeMap
 import java.util.function.Consumer
 
 fun interface ComponentSchemaResolver {
@@ -30,7 +34,9 @@ class OpenApiSchemaBuilder {
     private val root = createObjectNode()
     private val paths = createObjectNode()
     private val componentSchemas = createObjectNode()
-    internal val componentReferences = mutableMapOf<String, OpenApiType>()
+    private val componentReferences = mutableMapOf<String, OpenApiType>()
+    internal val componentTypes = mutableMapOf<String, String>()
+    internal var declaredOperations: Set<String> = emptySet()
 
     private val refCollector: (Set<OpenApiType>) -> Unit = { references ->
         references.forEach { reference -> mergeComponentReference(reference) }
@@ -155,8 +161,20 @@ class OpenApiSchemaBuilder {
     fun hasOperation(path: String, method: String): Boolean =
         (paths.get(path) as? ObjectNode)?.has(method) == true
 
+    internal fun operations(): List<String> =
+        paths.properties().flatMap { (path, item) ->
+            HttpMethod.entries.mapNotNull { method ->
+                val key = method.name.lowercase()
+                "$key $path".takeIf { item.has(key) }
+            }
+        }
+
+    fun wasDeclared(path: String, method: String): Boolean =
+        "$method $path" in declaredOperations
+
     fun addComponentSchema(name: String, schema: ResultScheme) {
         refCollector(schema.references)
+        componentTypes.remove(name)
         componentSchemas.set<JsonNode>(name, schema.json)
     }
 
@@ -165,63 +183,74 @@ class OpenApiSchemaBuilder {
 
     fun resolveComponentReferences(resolver: ComponentSchemaResolver) {
         val maxIterations = 1000
-        val generatedComponents = TreeMap<String, Pair<OpenApiType, ObjectNode>?>()
+        val resolved = mutableMapOf<String, ObjectNode>()
+        var pending = componentReferences.values.toList()
         var iteration = 0
 
-        while (generatedComponents.size < componentReferences.size) {
-            if (++iteration > maxIterations) {
-                val unresolved = componentReferences.keys - generatedComponents.keys
-                throw IllegalStateException(
-                    "Component reference resolution exceeded $maxIterations iterations. " +
-                    "Possible unbounded type expansion. Unresolved: $unresolved"
-                )
+        while (pending.isNotEmpty()) {
+            check(++iteration <= maxIterations) {
+                "Component reference resolution exceeded $maxIterations iterations. " +
+                    "Possible unbounded type expansion. Unresolved: ${pending.map { it.identity }}"
             }
 
-            for ((name, componentReference) in componentReferences.toMutableMap()) {
-                if (generatedComponents.containsKey(name)) {
-                    continue
-                }
+            val next = linkedSetOf<OpenApiType>()
+            for (type in pending) {
+                if (type.fullName == "java.lang.Object") continue
+                if (componentTypes[type.componentName] == type.identity && type.extra.isEmpty()) continue
 
-                if (componentReference.fullName == "java.lang.Object") {
-                    generatedComponents[name] = null
-                    continue
-                }
-
-                val (json, references) = resolver.resolve(componentReference)
-                references.forEach { reference ->
+                check((type.definition?.depth ?: 0) < 64) { "Possible unbounded generic expansion in ${type.fullName}" }
+                val (json, references) = resolver.resolve(type)
+                resolved[type.identity] = json
+                for (reference in references) {
                     if (mergeComponentReference(reference)) {
-                        generatedComponents.remove(reference.fullName)
+                        next.add(componentReferences.getValue(reference.identity))
                     }
                 }
-                generatedComponents[name] = componentReference to json
             }
+            pending = next.toList()
         }
 
+        for (type in componentReferences.values.sortedBy { it.fullName }) {
+            val json = resolved[type.identity] ?: continue
+            mergeComponent(type = type, json = json)
+        }
         componentReferences.clear()
+    }
 
-        val simpleNameToFullName = mutableMapOf<String, String>()
+    private fun mergeComponent(type: OpenApiType, json: ObjectNode) {
+        val name = type.componentName
+        val existing = componentTypes[name]
+        val previous = componentSchemas.get(name)
+        check(existing == null || existing == type.identity) {
+            "Component schema name collision: '$name' maps to both '$existing' and '${type.identity}'. " +
+                "Use @OpenApiName to provide a unique name for one of the conflicting types."
+        }
 
-        for ((_, component) in generatedComponents) {
-            val (type, json) = component ?: continue
-            val existing = simpleNameToFullName[type.simpleName]
-            if (existing != null && existing != type.fullName) {
-                throw IllegalStateException(
-                    "Component schema name collision: '${type.simpleName}' maps to both '$existing' and '${type.fullName}'. " +
-                    "Use @OpenApiName to provide a unique name for one of the conflicting types."
-                )
+        when {
+            previous == null -> componentSchemas.set<JsonNode>(name, json)
+            existing == null -> check(previous == json) {
+                "Component schema '$name' already exists with a different definition. " +
+                    "Use @OpenApiName to give '${type.identity}' a unique name."
             }
-            simpleNameToFullName[type.simpleName] = type.fullName
-            if (!hasComponentSchema(type.simpleName)) {
-                componentSchemas.set<JsonNode>(type.simpleName, json)
+            previous is ObjectNode -> {
+                for (property in type.extra.filterIsInstance<CustomProperty>()) {
+                    val value = json.path("properties").get(property.name) ?: continue
+                    previous.withObjectProperty("properties").set<JsonNode>(property.name, value)
+                    val required = json.path("required").any { it.asText() == property.name }
+                    if (required && previous.path("required").none { it.asText() == property.name }) {
+                        previous.withArrayProperty("required").add(property.name)
+                    }
+                }
             }
         }
+        componentTypes[name] = type.identity
     }
 
     private fun mergeComponentReference(reference: OpenApiType): Boolean =
-        when (val existing = componentReferences[reference.fullName]) {
+        when (val existing = componentReferences[reference.identity]) {
             null -> {
-                componentReferences[reference.fullName] = reference
-                false
+                componentReferences[reference.identity] = reference
+                true
             }
             else -> existing.mergeExtraFrom(reference)
         }
@@ -347,6 +376,9 @@ class OperationBuilder(
         }
     }
 
+    fun hasResponses(): Boolean =
+        operation.path("responses").size() > 0
+
     fun responses(configure: ResponsesBuilder.() -> Unit) {
         val builder = ResponsesBuilder(refCollector = refCollector, existing = operation.get("responses") as? ObjectNode)
         builder.configure()
@@ -404,9 +436,7 @@ class OperationBuilder(
             result.put("deprecated", true)
         }
 
-        (operation.get("security") as? ArrayNode)
-            ?.takeIf { !it.isEmpty }
-            ?.let { result.set<JsonNode>("security", it) }
+        (operation.get("security") as? ArrayNode)?.let { result.set<JsonNode>("security", it) }
 
         return result
     }
@@ -438,7 +468,7 @@ class ParametersBuilder(
         description?.let { param.put("description", it) }
         if (required) param.put("required", true)
         if (deprecated) param.put("deprecated", true)
-        if (allowEmptyValue) param.put("allowEmptyValue", true)
+        if (location == "query" && allowEmptyValue) param.put("allowEmptyValue", true)
         when {
             schema.references.isNotEmpty() -> {
                 val mediaTypeNode = createObjectNode()
@@ -584,6 +614,10 @@ class ContentBuilder(
 interface ExampleHolder {
     fun example(value: String)
     fun exampleJson(value: JsonNode)
+
+    fun applyExamples(exampleObjects: List<OpenApiExampleProperty>) {
+        exampleJson(exampleObjects.map { it.toExampleProperty() }.toJson())
+    }
 }
 
 @OpenApiSchemaDsl
@@ -828,9 +862,6 @@ class HeadersBuilder(
         }
         if (deprecated) {
             header.put("deprecated", true)
-        }
-        if (allowEmptyValue) {
-            header.put("allowEmptyValue", true)
         }
         header.set<JsonNode>("schema", schemaJson)
         if (example != null) {

@@ -200,4 +200,7 @@ configuration.propertyInSchemeFilter = { ctx, OpenApiType type, property ->
 }
 ```
 
-Everything else is unchanged: `simpleTypeMappings`, `insertEmbeddedTypeProcessor`, `debug`, `validateWithParser`, and the `OpenApiAnnotationProcessorConfiguration`/`OpenApiAnnotationProcessorConfigurer`/`SimpleType`/`EmbeddedTypeProcessorContext` types all keep their names and members. Scripts that don't name `ClassDefinition`/`ClassDefinitionHandleKt` need no changes.
+Check your filters even if they don't import these types:
+
+- Compare `type.fullName` instead of `type.toString()` to match a class by name.
+- To inspect a getter's return type, use `ctx.toOpenApiType(property.returnType)` instead of `ctx.getClassDefinition(property.returnType, [], StructureType.DEFAULT)`.

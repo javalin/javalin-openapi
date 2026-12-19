@@ -3,12 +3,12 @@ package io.javalin.introspection.runtime
 import io.javalin.introspection.Accessor
 import io.javalin.introspection.AnnotationProjection
 import io.javalin.introspection.AnnotationSet
+import io.javalin.introspection.ArrayDefinition
 import io.javalin.introspection.ClassDefinition
 import io.javalin.introspection.EnumConstant
 import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.PropertyProjection
 import io.javalin.introspection.StructureType
-import io.javalin.introspection.StructureType.ARRAY
 import io.javalin.introspection.StructureType.DEFAULT
 import io.javalin.introspection.StructureType.DICTIONARY
 import io.javalin.introspection.TypeIntrospector
@@ -34,120 +34,70 @@ class ReflectionTypeIntrospector : TypeIntrospector {
     }
 }
 
+private typealias Bindings = Map<TypeVariable<*>, ClassDefinition>
+
 private fun reflect(
     type: Type,
-    structureType: StructureType = DEFAULT,
-    visitingTypeVariables: Set<TypeVariable<*>> = emptySet(),
-): ClassDefinition =
-    when (type) {
-        is GenericArrayType ->
-            reflect(
-                type = type.genericComponentType,
-                structureType = ARRAY,
-                visitingTypeVariables = visitingTypeVariables,
-            )
-        is WildcardType ->
-            reflect(
-                type = type.upperBounds.firstOrNull() ?: Any::class.java,
-                structureType = structureType,
-                visitingTypeVariables = visitingTypeVariables,
-            )
-        is TypeVariable<*> ->
-            when {
-                type in visitingTypeVariables -> objectDefinition(structureType)
-                else ->
-                    reflect(
-                        type = type.bounds.firstOrNull() ?: Any::class.java,
-                        structureType = structureType,
-                        visitingTypeVariables = visitingTypeVariables + type,
-                    )
-            }
-        is ParameterizedType -> parameterized(
-            type = type,
-            structureType = structureType,
-            visitingTypeVariables = visitingTypeVariables,
-        )
-        is Class<*> -> raw(
-            clazz = type,
-            structureType = structureType,
-            visitingTypeVariables = visitingTypeVariables,
-        )
-        else -> objectDefinition(structureType)
-    }
-
-private fun raw(
-    clazz: Class<*>,
-    structureType: StructureType,
-    visitingTypeVariables: Set<TypeVariable<*>>,
-): ClassDefinition =
-    when {
-        clazz.isArray -> reflect(
-            type = clazz.componentType,
-            structureType = ARRAY,
-            visitingTypeVariables = visitingTypeVariables,
-        )
-        clazz.isPrimitive ->
-            ReflectionClassDefinition(
-                erasure = clazz.kotlin.javaObjectType,
-                generics = emptyList(),
-                structureType = structureType,
-                sourceType = clazz,
-            )
-        Map::class.java.isAssignableFrom(clazz) ->
-            ReflectionClassDefinition(
-                erasure = clazz,
-                generics = listOf(objectDefinition(), objectDefinition()),
-                structureType = DICTIONARY,
-            )
-        Collection::class.java.isAssignableFrom(clazz) -> objectDefinition(ARRAY)
-        else -> ReflectionClassDefinition(erasure = clazz, generics = emptyList(), structureType = structureType)
-    }
-
-private fun parameterized(
-    type: ParameterizedType,
-    structureType: StructureType,
-    visitingTypeVariables: Set<TypeVariable<*>>,
+    bindings: Bindings = emptyMap(),
+    visiting: Set<TypeVariable<*>> = emptySet(),
 ): ClassDefinition {
-    val erasure = type.rawType as Class<*>
-    val arguments = type.actualTypeArguments
-    return when {
-        Map::class.java.isAssignableFrom(erasure) -> {
-            val keyType = reflect(arguments.getOrElse(0) { Any::class.java }, visitingTypeVariables = visitingTypeVariables)
-            val valueType = reflect(arguments.getOrElse(1) { Any::class.java }, visitingTypeVariables = visitingTypeVariables)
-            ReflectionClassDefinition(
-                erasure = erasure,
-                generics = listOf(keyType, valueType),
-                structureType = DICTIONARY,
+    fun resolve(argument: Type): ClassDefinition =
+        reflect(type = argument, bindings = bindings, visiting = visiting)
+
+    return when (type) {
+        is GenericArrayType -> ArrayDefinition(item = resolve(type.genericComponentType), source = type)
+        is WildcardType -> resolve(type.upperBounds.firstOrNull() ?: Any::class.java)
+        is TypeVariable<*> -> bindings[type] ?: when {
+            type in visiting -> resolve(Any::class.java)
+            else -> reflect(
+                type = type.bounds.firstOrNull() ?: Any::class.java,
+                bindings = bindings,
+                visiting = visiting + type,
             )
         }
-        Collection::class.java.isAssignableFrom(erasure) ->
-            reflect(
-                type = arguments.getOrElse(0) { Any::class.java },
-                structureType = ARRAY,
-                visitingTypeVariables = visitingTypeVariables,
-            )
-        else -> {
-            val resolvedGenerics = arguments.map {
-                reflect(it, visitingTypeVariables = visitingTypeVariables)
-            }
-            ReflectionClassDefinition(erasure = erasure, generics = resolvedGenerics, structureType = structureType)
+        is ParameterizedType -> declared(
+            erasure = type.rawType as Class<*>,
+            arguments = type.actualTypeArguments.map(::resolve),
+        )
+        is Class<*> -> when {
+            type.isArray -> ArrayDefinition(item = resolve(type.componentType), source = type)
+            type.isPrimitive -> ReflectionClassDefinition(erasure = type.kotlin.javaObjectType, sourceType = type)
+            else -> declared(type)
         }
+        else -> resolve(Any::class.java)
     }
 }
 
-private fun objectDefinition(structureType: StructureType = DEFAULT): ClassDefinition =
-    ReflectionClassDefinition(erasure = Any::class.java, generics = emptyList(), structureType = structureType)
+private fun declared(erasure: Class<*>, arguments: List<ClassDefinition> = emptyList()): ClassDefinition {
+    fun argument(index: Int): ClassDefinition =
+        arguments.getOrElse(index) { ReflectionClassDefinition(Any::class.java) }
+
+    return when {
+        Map::class.java.isAssignableFrom(erasure) -> ReflectionClassDefinition(
+            erasure = erasure,
+            generics = listOf(argument(0), argument(1)),
+            structureType = DICTIONARY,
+        )
+        Collection::class.java.isAssignableFrom(erasure) -> ArrayDefinition(
+            item = argument(0),
+            source = erasure,
+            fullName = erasure.canonicalName ?: erasure.name,
+        )
+        else -> ReflectionClassDefinition(erasure = erasure, generics = arguments)
+    }
+}
 
 private class ReflectionClassDefinition(
     private val erasure: Class<*>,
-    generics: List<ClassDefinition>,
-    structureType: StructureType,
+    generics: List<ClassDefinition> = emptyList(),
+    structureType: StructureType = DEFAULT,
     sourceType: Class<*> = erasure,
 ) : ClassDefinition(
     simpleName = erasure.simpleName.ifEmpty { erasure.name.substringAfterLast('.') },
     fullName = erasure.canonicalName ?: erasure.name,
     generics = generics,
     structureType = structureType,
+    primitiveName = sourceType.name.takeIf { sourceType.isPrimitive },
 ) {
 
     @InternalIntrospectionApi
@@ -171,13 +121,32 @@ private class ReflectionClassDefinition(
         }
     }
 
-    override fun getProperties(): List<PropertyProjection> =
-        collectProperties(erasure)
+    override fun getProperties(): List<PropertyProjection> {
+        val bindings = mutableMapOf<TypeVariable<*>, ClassDefinition>()
 
-    override fun getAnnotations(): AnnotationSet = ReflectionAnnotations(listOf(erasure))
+        fun bind(type: Class<*>, arguments: List<ClassDefinition>) {
+            bindings.putAll(type.typeParameters.zip(arguments))
+            val parents = listOfNotNull(type.genericSuperclass) + type.genericInterfaces
+            for (parent in parents) {
+                when (parent) {
+                    is Class<*> -> bind(type = parent, arguments = emptyList())
+                    is ParameterizedType -> {
+                        val resolved = parent.actualTypeArguments.map { reflect(it, bindings = bindings) }
+                        bind(type = parent.rawType as Class<*>, arguments = resolved)
+                    }
+                }
+            }
+        }
+
+        bind(type = erasure, arguments = generics)
+        return collectProperties(clazz = erasure, bindings = bindings)
+    }
+
+    override fun getAnnotations(): AnnotationSet =
+        ReflectionAnnotations(listOf(erasure))
 }
 
-private fun collectProperties(clazz: Class<*>): List<PropertyProjection> {
+private fun collectProperties(clazz: Class<*>, bindings: Bindings): List<PropertyProjection> {
     val properties = mutableListOf<PropertyProjection>()
     val getterNames = mutableSetOf<String>()
     val components = clazz.recordComponents.orEmpty()
@@ -188,9 +157,8 @@ private fun collectProperties(clazz: Class<*>): List<PropertyProjection> {
         val backingField = runCatching { clazz.getDeclaredField(component.name) }.getOrNull()
         PropertyProjection(
             name = component.name,
-            type = reflect(component.genericType),
+            type = reflect(component.genericType, bindings = bindings),
             accessor = Accessor.RECORD_COMPONENT,
-            nullable = !component.type.isPrimitive,
             visibility = MemberVisibility.PUBLIC,
             transient = false,
             source = component.accessor,
@@ -204,14 +172,14 @@ private fun collectProperties(clazz: Class<*>): List<PropertyProjection> {
         if (method.returnType == Void.TYPE || !method.isPropertyGetter()) continue
         if (propertyName(method.name) in componentNames) continue
         if (getterNames.add(method.name)) {
-            properties += method.toProperty()
+            properties += method.toProperty(bindings)
         }
     }
 
     for (method in nonPublicGettersHierarchy(clazz)) {
         if (propertyName(method.name) in componentNames) continue
         if (getterNames.add(method.name)) {
-            properties += method.toProperty()
+            properties += method.toProperty(bindings)
         }
     }
 
@@ -223,9 +191,8 @@ private fun collectProperties(clazz: Class<*>): List<PropertyProjection> {
         if (Modifier.isStatic(field.modifiers) || field.isSynthetic) continue
         properties += PropertyProjection(
             name = field.name,
-            type = reflect(field.genericType),
+            type = reflect(field.genericType, bindings = bindings),
             accessor = Accessor.FIELD,
-            nullable = !field.type.isPrimitive,
             visibility = visibilityOf(field.modifiers),
             transient = Modifier.isTransient(field.modifiers),
             source = field,
@@ -236,12 +203,15 @@ private fun collectProperties(clazz: Class<*>): List<PropertyProjection> {
     return properties
 }
 
-private fun Method.toProperty(): PropertyProjection =
+private fun Method.toProperty(bindings: Bindings): PropertyProjection =
     PropertyProjection(
-        name = propertyName(name),
-        type = reflect(genericReturnType),
+        name = when {
+            name.startsWith("is") && declaringClass.isAnnotationPresent(Metadata::class.java) &&
+                declaringClass.declaredFields.any { it.name == name } -> name
+            else -> propertyName(name)
+        },
+        type = reflect(genericReturnType, bindings = bindings),
         accessor = Accessor.GETTER,
-        nullable = !returnType.isPrimitive,
         visibility = visibilityOf(modifiers),
         transient = false,
         source = this,

@@ -88,5 +88,5 @@ Use `@OpenApiParam` to describe path, query, header, and cookie parameters.
 | `description` | `String` | - | Description |
 | `deprecated` | `Boolean` | `false` | Mark as deprecated |
 | `required` | `Boolean` | `false` | Mark as required |
-| `allowEmptyValue` | `Boolean` | `false` | Allow empty values |
+| `allowEmptyValue` | `Boolean` | `false` | Allow empty values for query parameters only |
 | `example` | `String` | `""` | Example value |

@@ -52,7 +52,7 @@ class RepeatableAnnotationProjection(
     override val metadata: AnnotationSet = EmptyAnnotationSet
 }
 
-private object EmptyAnnotationSet : AnnotationSet {
+internal object EmptyAnnotationSet : AnnotationSet {
     override fun all(): List<AnnotationProjection> = emptyList()
     override fun find(type: Class<out Annotation>): AnnotationProjection? = null
     override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> = emptyList()

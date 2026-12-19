@@ -14,6 +14,7 @@ import io.javalin.openapi.OpenApi
 import io.javalin.openapi.OpenApis
 import io.javalin.openapi.experimental.OPENAPI_INFO_TITLE
 import io.javalin.openapi.experimental.OPENAPI_INFO_VERSION
+import io.javalin.openapi.schema.OpenApiDocuments
 import io.javalin.openapi.schema.OpenApiSchemaGenerator
 
 class OpenApiSymbolProcessor(
@@ -22,50 +23,35 @@ class OpenApiSymbolProcessor(
     private val options: Map<String, String>,
 ) : SymbolProcessor {
 
-    private val writtenResources = mutableSetOf<String>()
+    private val documents = OpenApiDocuments()
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
-        generateJsonSchemes(resolver)
-        generateOpenApiDocuments(resolver)
+        val context = KspSchemaContext(resolver = resolver, logger = logger)
+        generateJsonSchemas(resolver = resolver, context = context)
+        generateOpenApiDocuments(resolver = resolver, context = context)
         return emptyList()
     }
 
-    private fun generateJsonSchemes(resolver: Resolver) {
-        val context = KspSchemaContext(resolver = resolver, logger = logger)
-        val generated =
+    private fun generateJsonSchemas(resolver: Resolver, context: KspSchemaContext) {
+        val declarations =
             resolver
                 .getSymbolsWithAnnotation(JsonSchema::class.qualifiedName!!)
                 .filterIsInstance<KSClassDeclaration>()
-                .mapNotNull { declaration ->
-                    val type = context.introspect(declaration.asStarProjectedType())
-                    val generateResource =
-                        context
-                            .annotationsOf(type)
-                            .find(JsonSchema::class.java)
-                            ?.get("generateResource")
-                            ?.asBoolean()
-                    if (generateResource == false) {
-                        return@mapNotNull null
-                    }
 
-                    val json =
-                        context
-                            .typeSchemaGenerator
-                            .createTypeSchema(type, inlineRefs = true)
-                            .toJsonSchemaString()
-                    val resourceName = declaration.qualifiedName?.asString() ?: type.fullName
-                    writeResourceOnce("json-schemes/$resourceName", json)
-                    resourceName
-                }
-                .toList()
+        for (declaration in declarations) {
+            val type = context.introspect(declaration.asStarProjectedType())
+            val annotation = context.annotationsOf(type).find(JsonSchema::class.java)
+            if (annotation?.get("generateResource")?.asBoolean() == false) {
+                continue
+            }
 
-        if (generated.isNotEmpty()) {
-            writeResourceOnce("json-schemes/index", generated.joinToString(separator = "\n"))
+            val name = declaration.qualifiedName?.asString() ?: type.fullName
+            val schema = context.typeSchemaGenerator.createTypeSchema(type, inlineRefs = true)
+            documents.addJsonSchema(name = name, content = schema.toJsonSchemaString())
         }
     }
 
-    private fun generateOpenApiDocuments(resolver: Resolver) {
-        val context = KspSchemaContext(resolver = resolver, logger = logger)
+    private fun generateOpenApiDocuments(resolver: Resolver, context: KspSchemaContext) {
         val routes =
             (resolver.getSymbolsWithAnnotation(OpenApi::class.qualifiedName!!) +
                 resolver.getSymbolsWithAnnotation(OpenApis::class.qualifiedName!!))
@@ -88,27 +74,18 @@ class OpenApiSymbolProcessor(
             version = options[OPENAPI_INFO_VERSION] ?: "",
         )
 
-        val resourceNames =
-            generator
-                .generateVersionedSchemas(routes)
-                .map { (version, json) ->
-                    val resourceName = "openapi-${version.replace(" ", "-")}.json"
-                    writeResourceOnce("openapi-plugin/$resourceName", json)
-                    resourceName
-                }
-
-        writeResourceOnce("openapi-plugin/.index", resourceNames.joinToString(separator = "\n"))
+        generator.generateVersionedSchemas(routes = routes, documents = documents)
     }
 
-    private fun writeResourceOnce(path: String, content: String) {
-        if (!writtenResources.add(path)) {
-            return
-        }
+    override fun finish() {
+        documents.writeTo(::writeResource)
+    }
 
-        codeGenerator.createNewFileByPath(Dependencies(aggregating = true), path, extensionName = "")
+    private fun writeResource(path: String, content: String) {
+        codeGenerator
+            .createNewFileByPath(Dependencies.ALL_FILES, path, extensionName = "")
             .use { it.write(content.toByteArray()) }
     }
-
 }
 
 class OpenApiSymbolProcessorProvider : SymbolProcessorProvider {

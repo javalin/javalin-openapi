@@ -56,7 +56,7 @@ class KspTypeIntrospectorTest {
                 "age" to "java.lang.Integer:DEFAULT",
                 "color" to "$REF_PKG.Color:DEFAULT",
                 "address" to "$REF_PKG.Address:DEFAULT",
-                "tags" to "java.lang.String:ARRAY",
+                "tags" to "java.util.List:ARRAY",
                 "meta" to "java.util.Map:DICTIONARY",
             )
         )

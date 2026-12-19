@@ -6,11 +6,9 @@ import io.javalin.openapi.OpenApiStatus
 import io.javalin.openapi.OpenApiOperation.AUTO_GENERATE
 import io.javalin.openapi.experimental.OpenApiType
 import io.javalin.openapi.experimental.SchemaGenerationContext
-import io.javalin.openapi.experimental.StructureType.ARRAY
-import io.javalin.openapi.experimental.processor.generators.ExampleGenerator
+import io.javalin.openapi.experimental.processor.generators.ExampleGenerator.toJson
 import io.javalin.openapi.experimental.processor.generators.ResultScheme
 import java.util.Locale
-import java.util.TreeMap
 
 class OpenApiSchemaGenerator(
     private val context: SchemaGenerationContext,
@@ -20,20 +18,39 @@ class OpenApiSchemaGenerator(
 ) {
 
     fun generateSchema(routes: List<Map<String, Any?>>): String =
-        generateRouteSchema(routes.map(OpenApiRouteDefinition::from))
+        newDocument()
+            .apply { addRoutes(routes.map(OpenApiRouteDefinition::from)) }
+            .toJson()
 
-    private fun generateRouteSchema(routes: List<OpenApiRouteDefinition>): String {
-        val schema =
-            OpenApiSchemaBuilder()
-                .openApiVersion("3.1.0")
-                .info { it.title(title).version(version) }
+    fun generateVersionedSchemas(
+        routes: List<Map<String, Any?>>,
+        documents: OpenApiDocuments,
+    ) {
+        val byVersion = linkedMapOf<String, MutableSet<OpenApiRouteDefinition>>()
+        for (route in routes.map(OpenApiRouteDefinition::from)) {
+            route.methods.mapTo(documents.operations) { method -> "${method.lowercase()} ${route.formattedPath}" }
+            for (version in route.versions) {
+                byVersion.getOrPut(version.replace(" ", "-")) { linkedSetOf() }.add(route)
+            }
+        }
 
+        for ((version, definitions) in byVersion) {
+            documents.versions.getOrPut(version, ::newDocument).addRoutes(definitions)
+        }
+    }
+
+    private fun newDocument(): OpenApiSchemaBuilder =
+        OpenApiSchemaBuilder()
+            .openApiVersion("3.1.0")
+            .info { it.title(title).version(version) }
+
+    private fun OpenApiSchemaBuilder.addRoutes(routes: Collection<OpenApiRouteDefinition>) {
         for (route in routes.sortedBy { it.formattedPath }) {
             if (route.ignore) {
                 continue
             }
 
-            val pathBuilder = schema.path(route.formattedPath)
+            val pathBuilder = path(route.formattedPath)
 
             for (method in route.methods.sorted()) {
                 pathBuilder.operation(method.lowercase()) {
@@ -63,20 +80,8 @@ class OpenApiSchemaGenerator(
             }
         }
 
-        schema.resolveComponentReferences { type ->
-            context.typeSchemaGenerator.createTypeSchema(type = type, inlineRefs = false)
-        }
-        return schema.toJson()
+        resolveComponentReferences { type -> context.typeSchemaGenerator.createTypeSchema(type) }
     }
-
-    fun generateVersionedSchemas(routes: List<Map<String, Any?>>): Map<String, String> =
-        generateVersionedRouteSchemas(routes.map(OpenApiRouteDefinition::from))
-
-    private fun generateVersionedRouteSchemas(routes: List<OpenApiRouteDefinition>): Map<String, String> =
-        routes
-            .flatMap { route -> route.versions.map { version -> version to route } }
-            .groupBy({ it.first }, { it.second })
-            .mapValues { (_, versionRoutes) -> generateRouteSchema(versionRoutes.toSet().toList()) }
 
     private fun OperationBuilder.buildParameters(route: OpenApiRouteDefinition) {
         parameters {
@@ -128,7 +133,6 @@ class OpenApiSchemaGenerator(
                             description = header.description,
                             required = header.required,
                             deprecated = header.deprecated,
-                            allowEmptyValue = header.allowEmptyValue,
                             example = header.example,
                         )
                     }
@@ -159,14 +163,10 @@ class OpenApiSchemaGenerator(
     }
 
     private fun ContentBuilder.addResolvedContent(contents: List<OpenApiContentDefinition>) {
-        val resolvedEntries = TreeMap<String, MediaTypeBuilder.() -> Unit>()
-
-        for (content in contents) {
-            val resolved = resolveMediaType(content) ?: continue
-            resolvedEntries[resolved.first] = resolved.second
-        }
-
-        resolvedEntries.forEach { (mimeType, configure) -> mediaType(mimeType, configure) }
+        contents
+            .mapNotNull(::resolveMediaType)
+            .toMap(sortedMapOf())
+            .forEach { (mimeType, configure) -> mediaType(mimeType, configure) }
     }
 
     enum class In(val identifier: String) {
@@ -261,10 +261,8 @@ class OpenApiSchemaGenerator(
 
     private fun ExampleHolder.applyExample(content: OpenApiContentDefinition) {
         content.example?.let { example(it) }
-        content.exampleObjects.takeIf { it.isNotEmpty() }?.let { examples ->
-            val result = ExampleGenerator.generateFromExamples(examples)
-            result.simpleValue?.let { example(it) }
-            result.jsonElement?.let { exampleJson(it) }
+        if (content.exampleObjects.isNotEmpty()) {
+            exampleJson(content.exampleObjects.toJson())
         }
     }
 
@@ -296,20 +294,12 @@ class OpenApiSchemaGenerator(
         applyExample(additionalProperties)
     }
 
-    private fun detectContentType(from: ClassDefinition): String {
-        val model = context.toOpenApiType(from)
-        val isBinary =
-            (model.structureType == ARRAY && model.simpleName == "Byte") ||
-                model.simpleName == "[B" ||
-                model.simpleName == "File"
-
-        return when {
-            isBinary -> "application/octet-stream"
-            model.structureType == ARRAY -> "application/json"
-            model.simpleName == "String" -> "text/plain"
+    private fun detectContentType(from: ClassDefinition): String =
+        when (from.fullName) {
+            "byte[]", "java.lang.Byte[]", "java.io.File", "java.io.InputStream" -> "application/octet-stream"
+            "java.lang.String" -> "text/plain"
             else -> "application/json"
         }
-    }
 
     private fun createTypeDescriptionWithReferences(from: ClassDefinition): ResultScheme {
         val model: OpenApiType = context.toOpenApiType(from)

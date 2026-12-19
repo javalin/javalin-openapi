@@ -5,6 +5,7 @@ dependencies {
     api(project(":javalin-plugins:javalin-openapi-plugin"))
     compileOnly(libs.javalin)
 
+    testAnnotationProcessor(project(":openapi-annotation-processor"))
     testImplementation(project(":javalin-plugins:javalin-redoc-plugin"))
     testImplementation(project(":javalin-plugins:javalin-swagger-plugin"))
     testImplementation(libs.javalin)

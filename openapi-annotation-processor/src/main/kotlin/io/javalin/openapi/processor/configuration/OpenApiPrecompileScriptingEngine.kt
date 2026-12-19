@@ -1,14 +1,14 @@
 package io.javalin.openapi.processor.configuration
 
 import groovy.lang.GroovyClassLoader
+import io.javalin.openapi.experimental.AnnotationProcessorContext
 import io.javalin.openapi.experimental.ExperimentalCompileOpenApiConfiguration
 import io.javalin.openapi.experimental.OPENAPI_GROOVY_SCRIPT_PATH
 import io.javalin.openapi.experimental.OpenApiAnnotationProcessorConfigurer
 import io.javalin.openapi.experimental.processor.shared.info
-import io.javalin.openapi.processor.OpenApiAnnotationProcessor.Companion.context
 import java.io.File
 
-class OpenApiPrecompileScriptingEngine {
+class OpenApiPrecompileScriptingEngine(private val context: AnnotationProcessorContext) {
 
     private val classLoader = OpenApiPrecompileScriptingEngine::class.java.classLoader
     private val groovyClassLoader by lazy { GroovyClassLoader(classLoader) }

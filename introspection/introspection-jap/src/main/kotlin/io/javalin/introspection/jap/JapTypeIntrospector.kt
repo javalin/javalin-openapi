@@ -3,6 +3,7 @@ package io.javalin.introspection.jap
 import io.javalin.introspection.Accessor
 import io.javalin.introspection.AnnotationProjection
 import io.javalin.introspection.AnnotationSet
+import io.javalin.introspection.ArrayDefinition
 import io.javalin.introspection.ClassDefinition
 import io.javalin.introspection.CompileTimeIntrospector
 import io.javalin.introspection.EnumConstant
@@ -11,7 +12,6 @@ import io.javalin.introspection.MemberVisibility
 import io.javalin.introspection.PropertyProjection
 import io.javalin.introspection.RepeatableAnnotationProjection
 import io.javalin.introspection.StructureType
-import io.javalin.introspection.StructureType.ARRAY
 import io.javalin.introspection.StructureType.DEFAULT
 import io.javalin.introspection.StructureType.DICTIONARY
 import io.javalin.introspection.isGetterName
@@ -29,6 +29,7 @@ import javax.lang.model.element.TypeElement
 import javax.lang.model.element.VariableElement
 import javax.lang.model.type.ArrayType
 import javax.lang.model.type.DeclaredType
+import javax.lang.model.type.ExecutableType
 import javax.lang.model.type.PrimitiveType
 import javax.lang.model.type.TypeKind
 import javax.lang.model.type.TypeMirror
@@ -62,132 +63,46 @@ class JapTypeIntrospector(
             .map { resolve(it.asType()) }
     }
 
-    private fun resolve(
-        mirror: TypeMirror,
-        structureType: StructureType = DEFAULT,
-        visitingTypeVariables: Set<String> = emptySet(),
-    ): ClassDefinition =
+    private fun resolve(mirror: TypeMirror, visiting: Set<Element> = emptySet()): ClassDefinition =
         when (mirror) {
-            is TypeVariable -> {
-                val key = mirror.asElement()?.toString() ?: mirror.toString()
-                val bound = mirror.upperBound ?: mirror.lowerBound
+            is TypeVariable -> when {
+                mirror.asElement() in visiting -> resolve(objectMirror())
+                else -> resolve(mirror.upperBound, visiting = visiting + mirror.asElement())
+            }
+            is WildcardType -> resolve(mirror.extendsBound ?: objectMirror(), visiting = visiting)
+            is ArrayType -> ArrayDefinition(
+                item = resolve(mirror.componentType, visiting = visiting),
+                source = mirror,
+            )
+            is PrimitiveType -> Definition(
+                mirror = types.boxedClass(mirror).asType() as DeclaredType,
+                primitiveName = mirror.kind.name.lowercase(),
+            )
+            is DeclaredType -> {
+                val erasure = types.erasure(mirror)
+
+                fun argument(index: Int): ClassDefinition =
+                    resolve(mirror.typeArguments.getOrElse(index) { objectMirror() }, visiting = visiting)
+
                 when {
-                    key in visitingTypeVariables -> objectDefinition(structureType)
-                    bound != null ->
-                        resolve(
-                            mirror = bound,
-                            structureType = structureType,
-                            visitingTypeVariables = visitingTypeVariables + key,
-                        )
-                    else -> objectDefinition(structureType)
+                    types.isAssignable(erasure, erasureOf("java.util.Map")) -> Definition(
+                        mirror = mirror,
+                        generics = listOf(argument(0), argument(1)),
+                        structureType = DICTIONARY,
+                    )
+                    types.isAssignable(erasure, erasureOf("java.util.Collection")) -> ArrayDefinition(
+                        item = argument(0),
+                        source = mirror,
+                        fullName = erasure.toString(),
+                    )
+                    else -> Definition(
+                        mirror = mirror,
+                        generics = mirror.typeArguments.map { resolve(it, visiting = visiting) },
+                    )
                 }
             }
-            is WildcardType ->
-                resolve(
-                    mirror = mirror.extendsBound ?: objectMirror(),
-                    structureType = structureType,
-                    visitingTypeVariables = visitingTypeVariables,
-                )
-            is ArrayType -> resolve(
-                mirror = mirror.componentType,
-                structureType = ARRAY,
-                visitingTypeVariables = visitingTypeVariables,
-            )
-            is PrimitiveType -> definition(
-                mirror = types.boxedClass(mirror).asType(),
-                generics = emptyList(),
-                structureType = structureType,
-            )
-            is DeclaredType -> declared(
-                mirror = mirror,
-                structureType = structureType,
-                visitingTypeVariables = visitingTypeVariables,
-            )
-            else ->
-                types
-                    .asElement(mirror)
-                    ?.asType()
-                    ?.takeIf { it != mirror }
-                    ?.let {
-                        resolve(
-                            mirror = it,
-                            structureType = structureType,
-                            visitingTypeVariables = visitingTypeVariables,
-                        )
-                    }
-                    ?: objectDefinition(structureType)
+            else -> resolve(objectMirror())
         }
-
-    private fun declared(
-        mirror: DeclaredType,
-        structureType: StructureType,
-        visitingTypeVariables: Set<String>,
-    ): ClassDefinition {
-        val erasure = types.erasure(mirror)
-        return when {
-            types.isAssignable(erasure, erasureOf("java.util.Map")) -> {
-                val keyType = resolve(
-                    mirror.typeArguments.getOrElse(0) { objectMirror() },
-                    visitingTypeVariables = visitingTypeVariables,
-                )
-                val valueType = resolve(
-                    mirror.typeArguments.getOrElse(1) { objectMirror() },
-                    visitingTypeVariables = visitingTypeVariables,
-                )
-                definition(
-                    mirror = mirror,
-                    generics = listOf(keyType, valueType),
-                    structureType = DICTIONARY,
-                )
-            }
-            types.isAssignable(erasure, erasureOf("java.util.Collection")) ->
-                resolve(
-                    mirror = mirror.typeArguments.getOrElse(0) { objectMirror() },
-                    structureType = ARRAY,
-                    visitingTypeVariables = visitingTypeVariables,
-                )
-            else ->
-                definition(
-                    mirror = mirror,
-                    generics = mirror.typeArguments.map { resolve(it, visitingTypeVariables = visitingTypeVariables) },
-                    structureType = structureType,
-                )
-        }
-    }
-
-    private fun definition(
-        mirror: TypeMirror,
-        generics: List<ClassDefinition>,
-        structureType: StructureType,
-        sourceMirror: TypeMirror = mirror,
-    ): ClassDefinition {
-        val element = types.asElement(mirror) as? TypeElement
-        val fullName = element?.qualifiedName?.toString() ?: mirror.toString().substringBefore("<")
-
-        return Definition(
-            simpleName = element?.simpleName?.toString() ?: fullName.substringAfterLast('.'),
-            fullName = fullName,
-            generics = generics,
-            structureType = structureType,
-            mirror = mirror,
-            sourceMirror = sourceMirror,
-        )
-    }
-
-    private fun primitiveDefinition(mirror: PrimitiveType): ClassDefinition =
-        definition(
-            mirror = types.boxedClass(mirror).asType(),
-            generics = emptyList(),
-            structureType = DEFAULT,
-            sourceMirror = mirror,
-        )
-
-    private fun objectDefinition(structureType: StructureType = DEFAULT): ClassDefinition =
-        definition(
-            mirror = objectMirror(),
-            generics = emptyList(),
-            structureType = structureType,
-        )
 
     private fun objectMirror(): TypeMirror =
         elements.getTypeElement(Any::class.java.name).asType()
@@ -196,13 +111,11 @@ class JapTypeIntrospector(
         types.erasure(elements.getTypeElement(name).asType())
 
     private val annotationMirrorValueVisitor = object : SimpleAnnotationValueVisitor8<Any?, Nothing?>() {
-        override fun defaultAction(value: Any?, p: Nothing?): Any? = value
+        override fun defaultAction(value: Any?, p: Nothing?): Any? =
+            value
 
         override fun visitType(type: TypeMirror, p: Nothing?): Any =
-            when {
-                type is PrimitiveType -> primitiveDefinition(type)
-                else -> resolve(type)
-            }
+            resolve(type)
 
         override fun visitEnumConstant(constant: VariableElement, p: Nothing?): Any =
             constant.simpleName.toString()
@@ -221,29 +134,29 @@ class JapTypeIntrospector(
             .associate { (member, value) -> member.simpleName.toString() to value.accept(annotationMirrorValueVisitor, null) }
 
     private inner class Definition(
-        simpleName: String,
-        fullName: String,
-        generics: List<ClassDefinition>,
-        structureType: StructureType,
-        private val mirror: TypeMirror,
-        private val sourceMirror: TypeMirror = mirror,
+        private val mirror: DeclaredType,
+        generics: List<ClassDefinition> = emptyList(),
+        structureType: StructureType = DEFAULT,
+        primitiveName: String? = null,
+        private val element: TypeElement = mirror.asElement() as TypeElement,
     ) : ClassDefinition(
-        simpleName = simpleName,
-        fullName = fullName,
+        simpleName = element.simpleName.toString(),
+        fullName = element.qualifiedName.toString(),
         generics = generics,
         structureType = structureType,
+        primitiveName = primitiveName,
     ) {
 
         @InternalIntrospectionApi
         override val source: Any
-            get() = sourceMirror
+            get() = mirror
 
         override fun isEnum(): Boolean =
-            typeElement()?.kind == ElementKind.ENUM
+            element.kind == ElementKind.ENUM
 
         override fun getEnumConstants(): List<EnumConstant> =
-            typeElement()
-                ?.takeIf { it.kind == ElementKind.ENUM }
+            element
+                .takeIf { it.kind == ElementKind.ENUM }
                 ?.enclosedElements
                 ?.filter { it.kind == ElementKind.ENUM_CONSTANT }
                 ?.map {
@@ -256,22 +169,19 @@ class JapTypeIntrospector(
 
         override fun getAnnotations(): AnnotationSet =
             AnnotationsView(
-                sources = listOfNotNull(typeElement()),
+                sources = listOf(element),
                 includeInherited = true,
             )
 
         override fun getProperties(): List<PropertyProjection> {
-            val element = typeElement() ?: return emptyList()
-
             val recordProperties = element.recordComponents.map { component ->
                 val backingField = element.enclosedElements.firstOrNull {
                     it.kind == ElementKind.FIELD && it.simpleName == component.simpleName
                 }
                 PropertyProjection(
                     name = component.simpleName.toString(),
-                    type = resolve(component.asType()),
+                    type = resolve(returnTypeOf(component.accessor)),
                     accessor = Accessor.RECORD_COMPONENT,
-                    nullable = component.asType().nullable(),
                     visibility = MemberVisibility.PUBLIC,
                     transient = false,
                     source = component.accessor,
@@ -279,35 +189,35 @@ class JapTypeIntrospector(
                 )
             }
             val recordPropertyNames = recordProperties.map { it.name }
+            val accessors = element.recordComponents.map { it.accessor }
 
             val otherProperties = elements.getAllMembers(element).mapNotNull { member ->
                 when {
-                    member.isGetter() -> (member as ExecutableElement).let { getter ->
-                        val name = propertyName(getter.simpleName.toString())
+                    member in accessors -> null
+                    member is ExecutableElement && member.isGetter() -> {
+                        val name = member.propertyName()
                         if (name in recordPropertyNames) {
                             return@mapNotNull null
                         }
                         PropertyProjection(
                             name = name,
-                            type = resolve(getter.returnType),
+                            type = resolve(returnTypeOf(member)),
                             accessor = Accessor.GETTER,
-                            nullable = getter.returnType.nullable(),
-                            visibility = getter.visibility(),
+                            visibility = member.visibility(),
                             transient = false,
-                            source = getter,
-                            annotations = AnnotationsView(listOf(getter)),
+                            source = member,
+                            annotations = AnnotationsView(listOf(member)),
                         )
                     }
-                    element.kind != ElementKind.RECORD && member.isInstanceField() -> (member as VariableElement).let { field ->
+                    element.kind != ElementKind.RECORD && member is VariableElement && member.isInstanceField() -> {
                         PropertyProjection(
-                            name = field.simpleName.toString(),
-                            type = resolve(field.asType()),
+                            name = member.simpleName.toString(),
+                            type = resolve(types.asMemberOf(mirror, member)),
                             accessor = Accessor.FIELD,
-                            nullable = field.asType().nullable(),
-                            visibility = field.visibility(),
-                            transient = Modifier.TRANSIENT in field.modifiers,
-                            source = field,
-                            annotations = AnnotationsView(listOf(field)),
+                            visibility = member.visibility(),
+                            transient = Modifier.TRANSIENT in member.modifiers,
+                            source = member,
+                            annotations = AnnotationsView(listOf(member)),
                         )
                     }
                     else -> null
@@ -316,15 +226,22 @@ class JapTypeIntrospector(
             return recordProperties + otherProperties
         }
 
-        private fun typeElement(): TypeElement? =
-            types.asElement(mirror) as? TypeElement
+        private fun returnTypeOf(getter: ExecutableElement): TypeMirror =
+            (types.asMemberOf(mirror, getter) as ExecutableType).returnType
 
-        private fun TypeMirror.nullable(): Boolean =
-            !kind.isPrimitive
+        private fun ExecutableElement.propertyName(): String {
+            val name = simpleName.toString()
+            val owner = enclosingElement
+            return when {
+                name.startsWith("is") && owner.getAnnotation(Metadata::class.java) != null &&
+                    owner.enclosedElements.any { it.kind == ElementKind.FIELD && it.simpleName == simpleName } -> name
+                else -> propertyName(name)
+            }
+        }
 
-        private fun Element.isGetter(): Boolean =
+        private fun ExecutableElement.isGetter(): Boolean =
             when {
-                kind != ElementKind.METHOD || this !is ExecutableElement -> false
+                kind != ElementKind.METHOD -> false
                 Modifier.STATIC in modifiers -> false
                 parameters.isNotEmpty() || enclosingElement.toString() == Any::class.java.name -> false
                 returnType.kind == TypeKind.VOID -> false
@@ -333,8 +250,8 @@ class JapTypeIntrospector(
                         annotationMirrors.any { it.annotationType.asElement().simpleName.contentEquals("OpenApiName") }
             }
 
-        private fun Element.isInstanceField(): Boolean =
-            kind == ElementKind.FIELD && this is VariableElement && Modifier.STATIC !in modifiers
+        private fun VariableElement.isInstanceField(): Boolean =
+            kind == ElementKind.FIELD && Modifier.STATIC !in modifiers
 
         private fun Element.visibility(): MemberVisibility =
             when {

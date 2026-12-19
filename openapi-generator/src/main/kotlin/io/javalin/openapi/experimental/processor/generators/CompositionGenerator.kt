@@ -14,6 +14,7 @@ import io.javalin.openapi.OneOf
 import io.javalin.openapi.experimental.CustomProperty
 import io.javalin.openapi.experimental.OpenApiType
 import io.javalin.openapi.experimental.SchemaGenerationContext
+import io.javalin.openapi.experimental.mergeExtraFrom
 import io.javalin.openapi.experimental.processor.shared.createArrayNode
 import io.javalin.openapi.experimental.processor.shared.createJsonObjectOf
 import io.javalin.openapi.experimental.processor.shared.createObjectNode
@@ -79,6 +80,18 @@ fun ObjectNode.createComposition(
 
     if (refs.isEmpty()) return
 
+    val discriminator = propertyComposition.discriminator?.takeIf { it.propertyName != NULL_STRING }
+    val mapping = discriminator?.mapping?.ifEmpty { subtypes }.orEmpty()
+    if (discriminator?.injectInMappings == true) {
+        val property = CustomProperty(name = discriminator.propertyName, type = discriminator.propertyType)
+        for ((_, mappedClass) in mapping) {
+            mappedClass.extra.add(property)
+            if (inlineRefs) {
+                refs.find { it == mappedClass }?.mergeExtraFrom(mappedClass)
+            }
+        }
+    }
+
     val compositionValues = createArrayNode()
     if (inlineRefs) {
         for (ref in refs) {
@@ -93,35 +106,21 @@ fun ObjectNode.createComposition(
     } else {
         for (ref in refs) {
             references.addReference(ref)
-            compositionValues.add(createJsonObjectOf($$"$ref", "#/components/schemas/${ref.simpleName}"))
+            compositionValues.add(createJsonObjectOf($$"$ref", "#/components/schemas/${ref.componentName}"))
         }
     }
     set<JsonNode>(propertyComposition.type.propertyName, compositionValues)
 
-    val discriminator = propertyComposition.discriminator
-        ?.takeIf { it.propertyName != NULL_STRING }
-        ?: return
+    if (discriminator == null || inlineRefs) return
 
     val discriminatorObject = createObjectNode()
     set<JsonNode>("discriminator", discriminatorObject)
     discriminatorObject.put("propertyName", discriminator.propertyName)
 
-    val mapping = discriminator.mapping.ifEmpty { subtypes }
-    if (discriminator.injectInMappings) {
-        val customProperty = CustomProperty(
-            name = discriminator.propertyName,
-            type = discriminator.propertyType,
-        )
-
-        mapping.forEach { (_, mappedClass) ->
-            mappedClass.extra.add(customProperty)
-        }
-    }
-
     if (mapping.isNotEmpty()) {
         mapping.forEach { (_, mappedClass) -> references.addReference(mappedClass) }
         val mappings = mapping.associate { (name, mappedClass) ->
-            name to "#/components/schemas/${mappedClass.simpleName}"
+            name to "#/components/schemas/${mappedClass.componentName}"
         }
         discriminatorObject.set<JsonNode>("mapping", mappings.toJsonObject())
     }

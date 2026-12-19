@@ -11,10 +11,12 @@ import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.KSType
 import com.google.devtools.ksp.symbol.KSTypeParameter
 import com.google.devtools.ksp.symbol.Modifier
+import com.google.devtools.ksp.symbol.Nullability
 import com.google.devtools.ksp.symbol.Visibility as KspVisibility
 import io.javalin.introspection.Accessor
 import io.javalin.introspection.AnnotationProjection
 import io.javalin.introspection.AnnotationSet
+import io.javalin.introspection.ArrayDefinition
 import io.javalin.introspection.ClassDefinition
 import io.javalin.introspection.CompileTimeIntrospector
 import io.javalin.introspection.EnumConstant
@@ -22,7 +24,6 @@ import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.PropertyProjection
 import io.javalin.introspection.RepeatableAnnotationProjection
 import io.javalin.introspection.StructureType
-import io.javalin.introspection.StructureType.ARRAY
 import io.javalin.introspection.StructureType.DEFAULT
 import io.javalin.introspection.StructureType.DICTIONARY
 import io.javalin.introspection.MemberVisibility
@@ -35,16 +36,9 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
 
     private val mapType = builtin("kotlin.collections.Map")
     private val collectionType = builtin("kotlin.collections.Collection")
-    private val primitiveArrayElementTypes = mapOf(
-        "kotlin.BooleanArray" to "kotlin.Boolean",
-        "kotlin.ByteArray" to "kotlin.Byte",
-        "kotlin.ShortArray" to "kotlin.Short",
-        "kotlin.IntArray" to "kotlin.Int",
-        "kotlin.LongArray" to "kotlin.Long",
-        "kotlin.FloatArray" to "kotlin.Float",
-        "kotlin.DoubleArray" to "kotlin.Double",
-        "kotlin.CharArray" to "kotlin.Char",
-    )
+    private val primitives =
+        listOf(Boolean::class, Byte::class, Short::class, Int::class, Long::class, Float::class, Double::class, Char::class)
+            .associate { it.qualifiedName to it.javaPrimitiveType!!.name }
 
     override fun introspect(source: Any): ClassDefinition {
         require(source is KSType) { "KspTypeIntrospector expects a com.google.devtools.ksp.symbol.KSType, got ${source::class.java.name}" }
@@ -71,78 +65,57 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
             .toList()
     }
 
-    private fun resolve(
-        type: KSType,
-        structureType: StructureType = DEFAULT,
-        visitingTypeParameters: Set<String> = emptySet(),
-    ): ClassDefinition {
+    private fun resolve(type: KSType, visiting: Set<KSTypeParameter> = emptySet()): ClassDefinition {
         val declaration = type.declaration
         if (declaration is KSTypeParameter) {
-            val key = declaration.qualifiedName?.asString() ?: declaration.simpleName.asString()
-            if (key in visitingTypeParameters) {
-                return objectDefinition(structureType)
-            }
             val bound = declaration.bounds.firstOrNull()?.resolve()
             return when {
-                bound != null ->
-                    resolve(
-                        type = bound,
-                        structureType = structureType,
-                        visitingTypeParameters = visitingTypeParameters + key,
-                    )
-                else -> objectDefinition(structureType)
+                declaration in visiting || bound == null -> resolve(resolver.builtIns.anyType)
+                else -> resolve(bound, visiting = visiting + declaration)
             }
         }
-        val qualifiedName = declaration.qualifiedName?.asString() ?: return objectDefinition(structureType)
+
+        fun argument(index: Int): ClassDefinition {
+            val argument = type.arguments.getOrNull(index)?.type?.resolve() ?: resolver.builtIns.anyType
+            return resolve(argument, visiting = visiting)
+        }
+
+        val name = declaration.qualifiedName?.asString()
+        val projected = type.makeNotNullable().starProjection()
+        val primitiveItem = name?.takeIf { it.endsWith("Array") }?.removeSuffix("Array")
         return when {
-            mapType != null && mapType.isAssignableFrom(type.starProjection()) -> {
-                val keyType = resolve(argument(type, 0), visitingTypeParameters = visitingTypeParameters)
-                val valueType = resolve(argument(type, 1), visitingTypeParameters = visitingTypeParameters)
-                definition(
-                    type = type,
-                    structureType = DICTIONARY,
-                    generics = listOf(keyType, valueType),
-                )
+            mapType?.isAssignableFrom(projected) == true -> Definition(
+                type = type,
+                structureType = DICTIONARY,
+                generics = listOf(argument(0), argument(1)),
+            )
+            collectionType?.isAssignableFrom(projected) == true -> ArrayDefinition(
+                item = argument(0),
+                source = type,
+                fullName = canonicalName(declaration),
+            )
+            name == "kotlin.Array" -> {
+                val item = argument(0)
+                ArrayDefinition(item = item, source = type, fullName = "${item.fullName}[]")
             }
-            collectionType != null && collectionType.isAssignableFrom(type.starProjection()) ->
-                resolve(
-                    type = argument(type, 0),
-                    structureType = ARRAY,
-                    visitingTypeParameters = visitingTypeParameters,
-                )
-            qualifiedName == "kotlin.Array" ->
-                resolve(
-                    type = argument(type, 0),
-                    structureType = ARRAY,
-                    visitingTypeParameters = visitingTypeParameters,
-                )
-            primitiveArrayElementTypes[qualifiedName] != null ->
-                resolve(
-                    type = builtin(primitiveArrayElementTypes.getValue(qualifiedName))!!,
-                    structureType = ARRAY,
-                    visitingTypeParameters = visitingTypeParameters,
-                )
-            else -> {
-                val generics =
-                    type
-                        .arguments
-                        .mapNotNull { it.type?.resolve() }
-                        .map { resolve(it, visitingTypeParameters = visitingTypeParameters) }
-                definition(type = type, structureType = structureType, generics = generics)
+            primitiveItem != null && primitiveItem in primitives -> {
+                val item = requireNotNull(builtin(primitiveItem))
+                ArrayDefinition(item = resolve(item), source = type)
             }
+            else -> Definition(
+                type = type,
+                generics = type.arguments.indices.map(::argument),
+                primitiveName = primitives[name],
+            )
         }
     }
 
-    private fun definition(type: KSType, structureType: StructureType, generics: List<ClassDefinition>): ClassDefinition {
-        val fullName = canonicalName(type.declaration)
-        return Definition(
-            simpleName = fullName.substringAfterLast('.'),
-            fullName = fullName,
-            generics = generics,
-            structureType = structureType,
-            type = type,
-        )
-    }
+    private fun KSType.nullable(): Boolean? =
+        when (nullability) {
+            Nullability.NULLABLE -> true
+            Nullability.NOT_NULL -> false
+            Nullability.PLATFORM -> null
+        }
 
     @OptIn(KspExperimental::class)
     private fun canonicalName(declaration: KSDeclaration): String {
@@ -150,30 +123,21 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
         return (resolver.mapKotlinNameToJava(kotlinName) ?: kotlinName).asString()
     }
 
-    private fun objectDefinition(structureType: StructureType = DEFAULT): ClassDefinition =
-        definition(
-            type = builtin("kotlin.Any")!!,
-            structureType = structureType,
-            generics = emptyList(),
-        )
-
-    private fun argument(type: KSType, index: Int): KSType =
-        type.arguments.getOrNull(index)?.type?.resolve() ?: builtin("kotlin.Any")!!
-
     private fun builtin(qualifiedName: String): KSType? =
         resolver.getClassDeclarationByName(resolver.getKSNameFromString(qualifiedName))?.asStarProjectedType()
 
     private inner class Definition(
-        simpleName: String,
-        fullName: String,
-        generics: List<ClassDefinition>,
-        structureType: StructureType,
         private val type: KSType,
+        generics: List<ClassDefinition>,
+        structureType: StructureType = DEFAULT,
+        primitiveName: String? = null,
+        fullName: String = canonicalName(type.declaration),
     ) : ClassDefinition(
-        simpleName = simpleName,
+        simpleName = fullName.substringAfterLast('.'),
         fullName = fullName,
         generics = generics,
         structureType = structureType,
+        primitiveName = primitiveName,
     ) {
 
         private val declaration: KSClassDeclaration?
@@ -201,22 +165,31 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                 ?.toList()
                 .orEmpty()
 
-        override fun getAnnotations(): AnnotationSet = KspAnnotations(declaration)
+        override fun getAnnotations(): AnnotationSet =
+            KspAnnotations(declaration)
 
         @OptIn(KspExperimental::class)
         override fun getProperties(): List<PropertyProjection> {
             val declaration = declaration ?: return emptyList()
+            val receiver = when {
+                type.arguments.any { it.type == null } -> null
+                else -> type.makeNotNullable()
+            }
+
             val properties =
                 declaration
                     .getAllProperties()
                     .filter { property -> property.getVisibility() !in setOf(KspVisibility.PRIVATE, KspVisibility.LOCAL) }
                     .map { property ->
-                        val propertyType = property.type.resolve()
+                        val propertyType = when {
+                            receiver != null -> property.asMemberOf(receiver)
+                            else -> property.type.resolve()
+                        }
                         PropertyProjection(
                             name = property.simpleName.asString(),
                             type = resolve(propertyType),
                             accessor = Accessor.GETTER,
-                            nullable = propertyType.isMarkedNullable,
+                            nullable = propertyType.nullable(),
                             visibility = visibilityOf(property.getVisibility()),
                             transient = Modifier.JAVA_TRANSIENT in property.modifiers,
                             source = property,
@@ -241,7 +214,10 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                         if (!isGetterName(name) && !annotations.contains("OpenApiName")) {
                             return@mapNotNull null
                         }
-                        val returnType = function.returnType?.resolve() ?: return@mapNotNull null
+                        val returnType = when {
+                            receiver != null -> function.asMemberOf(receiver).returnType
+                            else -> function.returnType?.resolve()
+                        } ?: return@mapNotNull null
                         if (returnType.declaration.qualifiedName?.asString() == "kotlin.Unit" && !returnType.isMarkedNullable) {
                             return@mapNotNull null
                         }
@@ -249,7 +225,7 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                             name = propertyName(name),
                             type = resolve(returnType),
                             accessor = Accessor.GETTER,
-                            nullable = returnType.isMarkedNullable,
+                            nullable = returnType.nullable(),
                             visibility = visibilityOf(function.getVisibility()),
                             transient = false,
                             source = function,

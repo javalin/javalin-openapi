@@ -77,10 +77,15 @@ annotation class OpenApi(
 )
 
 fun OpenApi.getFormattedPath(): String =
-    when {
-        !path.startsWith("/") -> "/$path"
-        else -> path
+    formatOpenApiPath(path)
+
+fun formatOpenApiPath(path: String): String {
+    val normalized = path.replace(Regex("<([^>]+)>")) { "{${it.groupValues[1]}}" }
+    return when {
+        normalized.startsWith("/") -> normalized
+        else -> "/$normalized"
     }
+}
 
 /** Utility annotation to aggregate multiple [OpenApi] instances */
 @Target(CLASS, FIELD, FUNCTION)
@@ -369,16 +374,13 @@ class OpenApiLoader @JvmOverloads constructor(
             .associateWith { loadVersion(it) ?: "{}" }
 
     fun loadVersions(): Set<String> =
-        classLoader.getResourceAsStream("openapi-plugin/.index")
-            ?.readAllBytes()
-            ?.decodeToString()
-            ?.split("\n")
-            ?.asSequence()
-            ?.map { it.trim() }
-            ?.map { it.removePrefix("openapi-") }
-            ?.map { it.removeSuffix(".json") }
-            ?.toSet()
-            ?: emptySet()
+        classLoader.getResourceAsStream("openapi-plugin/.index")?.bufferedReader()?.useLines { lines ->
+            lines
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { it.removePrefix("openapi-").removeSuffix(".json") }
+                .toSet()
+        }.orEmpty()
 
     fun loadVersion(version: String): String? =
         classLoader.getResource("openapi-plugin/openapi-$version.json")?.readText()

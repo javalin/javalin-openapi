@@ -7,25 +7,19 @@ import io.javalin.introspection.Accessor
 import io.javalin.introspection.AnnotationValue
 import io.javalin.introspection.AnnotationSet
 import io.javalin.introspection.ClassDefinition as RawType
-import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.MemberVisibility
 import io.javalin.openapi.*
 import io.javalin.openapi.experimental.*
+import io.javalin.openapi.experimental.processor.generators.ExampleGenerator.toJson
 import io.javalin.openapi.experimental.processor.shared.*
 
 class TypeSchemaGenerator(val context: SchemaGenerationContext) {
 
-    private val activeInlineTypes = mutableMapOf<InlineType, ObjectNode>()
+    private val activeTypes = mutableMapOf<OpenApiType, ObjectNode>()
     private var nextInlineAnchor = 0
 
-    private data class InlineType(
-        val fullName: String,
-        val structureType: StructureType,
-    )
-
-    private fun OpenApiType.definedBy(): OpenApiType? =
-        context.annotationsOf(this)
-            .find(OpenApiPropertyType::class.java)
+    private fun AnnotationSet.definedBy(): OpenApiType? =
+        find(OpenApiPropertyType::class.java)
             ?.get("definedBy")
             ?.asClassDefinition()
             ?.let(context::toOpenApiType)
@@ -36,10 +30,10 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
         requireNonNullsByDefault: Boolean = true,
     ): ResultScheme {
         if (inlineRefs) {
-            if (activeInlineTypes.isEmpty()) {
+            if (activeTypes.isEmpty()) {
                 this.nextInlineAnchor = 0
             }
-            activeInlineTypes[type.toInlineType()]?.let { activeSchema ->
+            activeTypes[type]?.let { activeSchema ->
                 val anchor = activeSchema.get($$"$anchor")?.asText()
                     ?: "javalin-${this.nextInlineAnchor++}".also { activeSchema.put($$"$anchor", it) }
                 return ResultScheme(
@@ -53,7 +47,7 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
 
         val annotations = context.annotationsOf(type)
         val isEnum = context.isEnum(type)
-        val definedBy = type.definedBy()
+        val definedBy = annotations.definedBy()
 
         if (definedBy != null && !isEnum) {
             return createTypeSchema(
@@ -67,9 +61,7 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
         val references = mutableSetOf<OpenApiType>()
         val composition = findCompositionInElement(context, annotations)
 
-        if (inlineRefs) {
-            activeInlineTypes[type.toInlineType()] = schema
-        }
+        activeTypes[type] = schema
 
         try {
             when {
@@ -122,15 +114,16 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
 
                     schema.addExtra(annotations.findExtra())
 
-                    val propertiesObject = createObjectNode()
-                    schema.set<JsonNode>("properties", propertiesObject)
+                    val properties = schema.putObject("properties")
+                    val required = createArrayNode()
+                    val requireNonNulls =
+                        annotations
+                            .find(JsonSchema::class.java)
+                            ?.get("requireNonNulls")
+                            ?.asBoolean()
+                            ?: requireNonNullsByDefault
 
-                    val requireNonNulls = (annotations.find(JsonSchema::class.java)?.get("requireNonNulls")?.asBoolean())
-                        ?: requireNonNullsByDefault
-
-                    val properties = context.findAllProperties(type, requireNonNulls)
-
-                    properties.forEach { property ->
+                    for (property in context.findAllProperties(type, requireNonNulls)) {
                         val result = createEmbeddedTypeDescription(
                             type = property.type,
                             inlineRefs = inlineRefs,
@@ -139,31 +132,24 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
                             extra = property.extra,
                             nullable = property.nullable,
                         )
-                        propertiesObject.set<JsonNode>(property.name, result.json)
+                        properties.set<JsonNode>(property.name, result.json)
+                        if (property.required) {
+                            required.add(property.name)
+                        }
                         result.references.forEach { references.addReference(it) }
                     }
 
-                    if (properties.any { it.required }) {
-                        val required = createArrayNode()
-                        properties.filter { it.required }.forEach { required.add(it.name) }
+                    if (!required.isEmpty) {
                         schema.set<JsonNode>("required", required)
                     }
                 }
             }
         } finally {
-            if (inlineRefs) {
-                activeInlineTypes.remove(type.toInlineType())
-            }
+            activeTypes.remove(type)
         }
 
         return ResultScheme(json = schema, references = references)
     }
-
-    private fun OpenApiType.toInlineType(): InlineType =
-        InlineType(
-            fullName = fullName,
-            structureType = structureType,
-        )
 
     fun createEmbeddedTypeDescription(
         type: OpenApiType,
@@ -173,7 +159,7 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
         extra: Map<String, Any?> = emptyMap(),
         nullable: Boolean = false,
     ): ResultScheme {
-        val definedBy = type.definedBy()
+        val definedBy = context.annotationsOf(type).definedBy()
 
         if (definedBy != null && !context.isEnum(type)) {
             return createEmbeddedTypeDescription(
@@ -233,7 +219,9 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
             when {
                 currentType != null -> {
                     scheme.remove("type")
-                    scheme.set("type", createArrayNode().add(currentType).add("null"))
+                    scheme.set<JsonNode>("type", createArrayNode().add(currentType).add("null"))
+                    (scheme.get("enum") as? ArrayNode)?.addNull()
+                    (scheme.get("x-enum-descriptions") as? ArrayNode)?.add("")
                 }
                 currentRef != null -> {
                     scheme.remove($$"$ref")
@@ -269,27 +257,25 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
         references: MutableSet<OpenApiType>,
         requiresNonNulls: Boolean,
     ) {
-        when (val nonRefType = context.simpleTypeMappings[type.fullName]) {
-            null -> {
-                when {
-                    inlineRefs -> {
-                        val (subScheme, subReferences) = createTypeSchema(
-                            type = type,
-                            inlineRefs = true,
-                            requireNonNullsByDefault = requiresNonNulls,
-                        )
-                        subScheme.properties().forEach { (key, value) -> scheme.set<JsonNode>(key, value) }
-                        subReferences.forEach { references.addReference(it) }
-                    }
-                    else -> {
-                        references.addReference(type)
-                        scheme.put($$"$ref", "#/components/schemas/${type.simpleName}")
-                    }
-                }
+        val simpleType = context.simpleTypeMappings[type.fullName]
+        val target = activeTypes.keys.firstOrNull { type.expands(it) } ?: type
+        when {
+            simpleType != null -> {
+                scheme.put("type", simpleType.type)
+                simpleType.format?.let { scheme.put("format", it) }
+            }
+            inlineRefs -> {
+                val (schema, nestedReferences) = createTypeSchema(
+                    type = target,
+                    inlineRefs = true,
+                    requireNonNullsByDefault = requiresNonNulls,
+                )
+                scheme.setAll<ObjectNode>(schema)
+                nestedReferences.forEach { references.addReference(it) }
             }
             else -> {
-                scheme.put("type", nonRefType.type)
-                nonRefType.format?.also { scheme.put("format", it) }
+                references.addReference(target)
+                scheme.put($$"$ref", "#/components/schemas/${target.componentName}")
             }
         }
     }
@@ -326,15 +312,13 @@ internal fun SchemaGenerationContext.findAllProperties(type: OpenApiType, requir
         val propertyType = property.annotations.find(OpenApiPropertyType::class.java)
         val nullability = propertyType?.get("nullability")?.asString()
         val redirect = propertyType?.get("definedBy")?.asClassDefinition()
-        val treatedAsNotNull = (redirect == null && !property.nullable) || redirect?.hasPrimitiveSource() == true
 
         val isNotNull = when {
             nullability == Nullability.NOT_NULL.name -> true
             nullability == Nullability.NULLABLE.name -> false
             property.annotations.contains("NotNull") -> true
-            treatedAsNotNull -> true
-            property.annotations.contains("Nullable") -> false
-            else -> false
+            redirect != null -> redirect.primitiveName != null
+            else -> property.nullable == false
         }
         val required = property.annotations.contains(OpenApiRequired::class.java) || (requireNonNulls && isNotNull)
 
@@ -342,8 +326,8 @@ internal fun SchemaGenerationContext.findAllProperties(type: OpenApiType, requir
         val isExplicitlyNullable = when {
             explicitNullable != null -> explicitNullable
             nullability == Nullability.NULLABLE.name -> true
-            property.annotations.contains("Nullable") -> true
-            else -> false
+            nullability == Nullability.NOT_NULL.name -> false
+            else -> property.nullable == true || property.annotations.contains("Nullable")
         }
 
         declaredProperties.add(
@@ -362,6 +346,7 @@ internal fun SchemaGenerationContext.findAllProperties(type: OpenApiType, requir
         type
             .extra
             .filterIsInstance<CustomProperty>()
+            .filterNot { extra -> declaredProperties.any { it.name == extra.name } }
             .map { extraProperty ->
                 Property(
                     name = extraProperty.name,
@@ -391,10 +376,7 @@ private fun AnnotationSet.findExtra(): Map<String, Any?> {
         when {
             value != null -> extra["example"] = value
             raw != null -> extra["example"] = jsonMapper.readTree(raw)
-            objects.isNotEmpty() -> {
-                val result = ExampleGenerator.generateFromExamples(objects.map { it.toExampleProperty() })
-                extra["example"] = result.jsonElement ?: result.simpleValue
-            }
+            objects.isNotEmpty() -> extra["example"] = objects.map { it.toExampleProperty() }.toJson()
         }
     }
 
@@ -447,20 +429,10 @@ private fun MemberVisibility.toOpenApi(): Visibility =
 private fun AnnotationValue.notNullString(): String? =
     asString()?.takeIf { it != NULL_STRING }
 
-private val primitiveSourceNames = setOf(
-    "boolean", "byte", "short", "int", "long", "float", "double", "char",
-    "Boolean", "Byte", "Short", "Int", "Long", "Float", "Double", "Char",
-    "kotlin.Boolean", "kotlin.Byte", "kotlin.Short", "kotlin.Int", "kotlin.Long", "kotlin.Float", "kotlin.Double", "kotlin.Char",
-)
-
-@OptIn(InternalIntrospectionApi::class)
-private fun RawType.hasPrimitiveSource(): Boolean =
-    source.toString() in primitiveSourceNames
-
 private fun customAnnotationValue(value: Any?): Any? =
     when (value) {
         is String -> value.trimIndent()
-        is RawType -> value.fullName
+        is RawType -> value.primitiveName ?: value.schemaName()
         is Map<*, *> -> {
             val fields =
                 value

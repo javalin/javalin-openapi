@@ -1,12 +1,15 @@
 package io.javalin.openapi.processor.generators
 
 import io.javalin.openapi.JsonSchema
-import io.javalin.openapi.experimental.processor.shared.saveResource
-import io.javalin.openapi.processor.OpenApiAnnotationProcessor.Companion.context
+import io.javalin.openapi.experimental.AnnotationProcessorContext
+import io.javalin.openapi.schema.OpenApiDocuments
 import javax.annotation.processing.RoundEnvironment
 import javax.lang.model.element.Element
 
-class JsonSchemaGenerator {
+class JsonSchemaGenerator(
+    private val context: AnnotationProcessorContext,
+    private val documents: OpenApiDocuments,
+) {
 
     fun generate(roundEnvironment: RoundEnvironment) {
         val elements =
@@ -15,10 +18,8 @@ class JsonSchemaGenerator {
                 .filter { it.getAnnotation(JsonSchema::class.java)!!.generateResource }
 
         for (element in elements) {
-            context.env.filer.saveResource(context, "json-schemes/$element", generate(element))
+            documents.addJsonSchema(name = element.toString(), content = generate(element))
         }
-
-        context.env.filer.saveResource(context, "json-schemes/index", elements.joinToString(separator = "\n"))
     }
 
     private fun generate(element: Element): String =

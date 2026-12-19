@@ -4,6 +4,7 @@ import io.javalin.introspection.ClassDefinition
 import io.javalin.openapi.ContentType
 import io.javalin.openapi.NULL_CLASS
 import io.javalin.openapi.NULL_STRING
+import io.javalin.openapi.formatOpenApiPath
 import io.javalin.openapi.experimental.processor.generators.ExampleProperty
 import io.javalin.openapi.experimental.processor.generators.toExampleProperty
 
@@ -27,10 +28,7 @@ internal data class OpenApiRouteDefinition(
     val security: List<OpenApiSecurityDefinition>,
 ) {
     val formattedPath: String
-        get() = when {
-            path.startsWith("/") -> path
-            else -> "/$path"
-        }
+        get() = formatOpenApiPath(path)
 
     companion object {
         fun from(values: Map<String, Any?>): OpenApiRouteDefinition =

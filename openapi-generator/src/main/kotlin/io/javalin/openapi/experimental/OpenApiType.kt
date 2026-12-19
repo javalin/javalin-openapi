@@ -1,15 +1,8 @@
 package io.javalin.openapi.experimental
 
+import io.javalin.introspection.ClassDefinition
 import io.javalin.openapi.experimental.StructureType.DEFAULT
 import java.util.Objects
-
-@RequiresOptIn(
-    level = RequiresOptIn.Level.ERROR,
-    message = "handle is the backend-native token behind OpenApiType; only the producing backend may cast it.",
-)
-@Retention(AnnotationRetention.BINARY)
-@Target(AnnotationTarget.PROPERTY)
-annotation class InternalOpenApiTypeApi
 
 class OpenApiType(
     val simpleName: String,
@@ -17,15 +10,41 @@ class OpenApiType(
     val generics: List<OpenApiType> = emptyList(),
     val structureType: StructureType = DEFAULT,
     val extra: MutableList<Extra> = mutableListOf(),
-    @property:InternalOpenApiTypeApi val handle: Any? = null,
+    val definition: ClassDefinition? = null,
 ) {
+    private val declaration: String
+        get() = definition?.fullName ?: fullName
+
+    internal val identity: String
+        get() = when {
+            generics.isEmpty() -> declaration
+            else -> declaration + generics.joinToString(prefix = "<", postfix = ">") { it.identity }
+        }
+
+    internal val componentName: String
+        get() = when {
+            generics.isEmpty() -> simpleName
+            simpleName.endsWith("[]") -> "Array_${generics.single().componentName}"
+            else -> simpleName + generics.joinToString(separator = "_", prefix = "_") { it.componentName }
+        }
+
+    internal fun expands(parent: OpenApiType): Boolean {
+        if (declaration != parent.declaration || generics.isEmpty() || this == parent) return false
+        val current = definition ?: return false
+        if (current.depth <= (parent.definition?.depth ?: 0)) return false
+        return current.getProperties().any { property ->
+            property.type.fullName == declaration && property.type.depth > current.depth
+        }
+    }
+
     override fun equals(other: Any?): Boolean =
         other is OpenApiType
-            && fullName == other.fullName
+            && declaration == other.declaration
             && generics == other.generics
             && structureType == other.structureType
 
-    override fun hashCode(): Int = Objects.hash(fullName, generics, structureType)
+    override fun hashCode(): Int =
+        Objects.hash(declaration, generics, structureType)
 }
 
 enum class StructureType {

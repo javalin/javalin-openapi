@@ -1,6 +1,7 @@
 package io.javalin.introspection.test
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.tschuchort.compiletesting.KotlinCompilation
 import com.tschuchort.compiletesting.SourceFile
 import com.tschuchort.compiletesting.kspSourcesDir
@@ -14,6 +15,7 @@ import io.javalin.openapi.processor.OpenApiAnnotationProcessor
 import io.javalin.openapi.schema.OpenApiSchemaGenerator
 import org.assertj.core.api.Assertions.assertThat
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS
@@ -67,6 +69,88 @@ class SchemaParityTest {
 
         class Child(val id: Int)
 
+        @JsonSchema
+        class NullableValues(
+            val name: String?,
+            val names: List<String>?,
+            val lookup: Map<String, Int>?,
+            @get:OpenApiNullable(false)
+            val strict: String?,
+            @get:OpenApiPropertyType(definedBy = String::class, nullability = Nullability.NOT_NULL)
+            val forced: String?,
+            val present: String,
+        )
+
+        @JsonSchema
+        class Redirects(
+            @get:OpenApiPropertyType(LongArray::class)
+            val values: Any?,
+            @get:OpenApiPropertyType(Long::class)
+            val id: Any?,
+        )
+
+        @JsonSchema(requireNonNulls = false)
+        class Containers(
+            val matrix: List<List<String>>,
+            val entries: List<Map<String, Int>>,
+            val nested: Array<Array<String>>,
+            val children: Page<Child>,
+            val labels: Page<String>,
+            val pages: Page<Page<Child>>,
+            val inherited: ChildPage,
+            val tree: Tree<Child>,
+        )
+
+        @JsonSchema(generateResource = false, requireNonNulls = false)
+        open class Page<T>(val items: List<T>)
+
+        @JsonSchema(generateResource = false, requireNonNulls = false)
+        class ChildPage : Page<Child>(emptyList())
+
+        @JsonSchema(requireNonNulls = false, generateResource = false)
+        class Tree<T>(val child: Tree<List<T>>)
+
+        @JsonSchema
+        class Flag(val isActive: Boolean)
+
+        @JsonSchema
+        class OptionalRole(
+            @get:OpenApiNullable
+            val role: Role?,
+        )
+
+        @JsonSchema(requireNonNulls = false)
+        class FixedPage(val page: Fixed<String>)
+
+        @JsonSchema(generateResource = false, requireNonNulls = false)
+        class Fixed<T>(
+            val value: T,
+            @get:OpenApiNullable
+            val next: Fixed<List<String>>?,
+        )
+
+        @JsonSchema
+        @OneOf(
+            Circle::class,
+            discriminator = Discriminator(
+                property = DiscriminatorProperty(name = "kind", type = String::class, injectInMappings = true),
+                mapping = [MappedClass(value = Circle::class, name = "circle")],
+            ),
+        )
+        interface Shape
+
+        class Circle(val radius: Int) : Shape
+
+        @OpenApiName("v1.Alias")
+        class Alias(val number: Int)
+
+        @CustomAnnotation
+        annotation class Types(val primitive: KClass<*>, val array: KClass<*>, val alias: KClass<*>)
+
+        @JsonSchema
+        @Types(Int::class, Array<String>::class, Alias::class)
+        class ClassLiterals
+
         @JsonSchema(requireNonNulls = false)
         class OptionalValues(
             val direct: Optional<String>,
@@ -81,7 +165,8 @@ class SchemaParityTest {
 
         @OpenApi(
             path = "/users/{id}",
-            pathParams = [OpenApiParam(name = "id", type = Int::class)],
+            pathParams = [OpenApiParam(name = "id", type = Int::class, allowEmptyValue = true)],
+            queryParams = [OpenApiParam(name = "callbackUrl", allowEmptyValue = true)],
             responses = [OpenApiResponse(
                 status = "200",
                 content = [OpenApiContent(Properties::class)],
@@ -95,13 +180,40 @@ class SchemaParityTest {
                 responses = [OpenApiResponse(
                     status = "200",
                     content = [OpenApiContent(Properties::class)],
-                    headers = [OpenApiParam(name = "X-Result", type = Int::class, description = "Result count")],
+                    headers = [OpenApiParam(
+                        name = "X-Result",
+                        type = Int::class,
+                        description = "Result count",
+                        allowEmptyValue = true,
+                    )],
                 )],
             )],
         )
         @OpenApi(
             path = "/optionals",
             responses = [OpenApiResponse(status = "200", content = [OpenApiContent(OptionalValues::class)])],
+        )
+        @OpenApi(
+            path = "/containers",
+            responses = [OpenApiResponse(status = "200", content = [OpenApiContent(Containers::class)])],
+        )
+        @OpenApi(
+            path = "/alias",
+            responses = [OpenApiResponse(status = "200", content = [OpenApiContent(Alias::class)])],
+        )
+        @OpenApi(
+            path = "/upload",
+            methods = [HttpMethod.POST],
+            requestBody = OpenApiRequestBody(content = [OpenApiContent(java.io.InputStream::class)]),
+        )
+        @OpenApi(
+            path = "/statuses",
+            responses = [OpenApiResponse("203"), OpenApiResponse("418"), OpenApiResponse("451"), OpenApiResponse("500")],
+        )
+        @OpenApi(
+            path = "/boxed",
+            methods = [HttpMethod.POST],
+            requestBody = OpenApiRequestBody(content = [OpenApiContent(Array<Byte>::class)]),
         )
         class Endpoint
 
@@ -194,22 +306,32 @@ class SchemaParityTest {
 
         import io.javalin.openapi.*;
 
-        @JsonSchema(requireNonNulls = false)
+        @JsonSchema
         public record AnnotatedRecord(
+            boolean isActive,
+            String getToken,
             @OpenApiIgnore
             String secret,
             @OpenApiName("display_name")
             @OpenApiRequired
             String name
         ) {
+            @OpenApiPropertyType(definedBy = String.class)
+            public int getCode() { return 1; }
             public String getLabel() { return ""; }
             public String getName() { return name; }
             public String getSecret() { return secret; }
         }
     """.trimIndent())
 
-    private val ap by lazy { compile(useKsp = false) }
-    private val ksp by lazy { compile(useKsp = true) }
+    private lateinit var ap: CompiledSources
+    private lateinit var ksp: CompiledSources
+
+    @BeforeAll
+    fun compileModels() {
+        this.ap = compile(useKsp = false)
+        this.ksp = compile(useKsp = true)
+    }
 
     private class CompiledSources(val resources: File, val classLoader: ClassLoader)
 
@@ -255,6 +377,22 @@ class SchemaParityTest {
     }
 
     @Test
+    fun `compilers publish matching document indexes and component identities`() {
+        for (compiler in listOf(ap, ksp)) {
+            assertThat(compiler.resources.resolve("openapi-plugin/.index").readLines()).containsExactly("openapi-default.json")
+            val schemas = compiler.resources.resolve("json-schemes/index").readLines()
+            assertThat(schemas).contains("parity.Properties", "parity.Containers").doesNotContain("parity.Page")
+            schemas.forEach { assertThat(compiler.resources.resolve("json-schemes/$it")).isFile() }
+        }
+
+        val generated = jsonMapper.readTree(ap.resources.resolve("openapi-plugin/.metadata"))
+        val symbols = jsonMapper.readTree(ksp.resources.resolve("openapi-plugin/.metadata"))
+        assertThat(generated.path("components")).isEqualTo(symbols.path("components"))
+        assertThat(generated.at("/components/default/v1.Alias").asText()).isEqualTo("parity.Alias")
+        assertThat(generated.path("operations").toList()).containsExactlyInAnyOrderElementsOf(symbols.path("operations").toList())
+    }
+
+    @Test
     fun `nested custom annotation values retain their JSON types across backends`() {
         val schema = schema("CustomValues")
         val expected = jsonMapper.readTree(
@@ -285,6 +423,61 @@ class SchemaParityTest {
         assertThat(kspDocument).isEqualTo(apDocument)
         assertThat(runtimeDocument).isEqualTo(apDocument)
         return apDocument
+    }
+
+    @Test
+    fun `default response descriptions match the previous Javalin lookup`() {
+        val responses = document().path("paths").path("/statuses").at("/get/responses")
+        assertThat(responses.at("/203/description").asText()).isEqualTo("Non Authoritative Information")
+        assertThat(responses.at("/418/description").asText()).isEqualTo("I'm a Teapot")
+        assertThat(responses.at("/451/description").asText()).isEqualTo("Unavailable for Legal Reason")
+        assertThat(responses.at("/500/description").asText()).isEqualTo("Server Error")
+    }
+
+    @Test
+    fun `boxed byte arrays retain binary content`() {
+        val content = document().path("paths").path("/boxed").at("/post/requestBody/content")
+        assertThat(content.path("application/octet-stream").at("/schema/format").asText()).isEqualTo("binary")
+    }
+
+    @Test
+    fun `nullable standalone enums admit a JSON null value`() {
+        val role = schema("OptionalRole").at("/properties/role")
+        assertThat(role.path("type").map { it.asText() }).contains("null")
+        assertThat(role.path("enum").last().isNull).isTrue()
+    }
+
+    @Test
+    fun `a fixed deeper specialization is not expanding recursion`() {
+        val next = schema("FixedPage").at("/properties/page/properties/next")
+        assertThat(next.at("/properties/value/items/type").asText()).isEqualTo("string")
+    }
+
+    @Test
+    fun `standalone alternatives include injected discriminator properties`() {
+        val circle = schema("Shape").path("oneOf").single()
+        assertThat(circle.at("/properties/kind/type").asText()).isEqualTo("string")
+        assertThat(circle.path("required").map { it.asText() }).containsExactlyInAnyOrder("radius", "kind")
+    }
+
+    @Test
+    fun `input stream uploads default to binary content`() {
+        val content = document().path("paths").path("/upload").at("/post/requestBody/content")
+        assertThat(content.fieldNames().asSequence().toList()).containsExactly("application/octet-stream")
+        assertThat(content.path("application/octet-stream").path("schema")).isEqualTo(jsonMapper.readTree(
+            // language=json
+            """{"type":"string","format":"binary"}"""
+        ))
+    }
+
+    @Test
+    fun `only query parameters allow empty values`() {
+        val parameters = document().path("paths").path("/users/{id}").path("get").path("parameters")
+        val path = parameters.single { it.path("in").asText() == "path" }
+        val query = parameters.single { it.path("in").asText() == "query" }
+
+        assertThat(path.has("allowEmptyValue")).isFalse()
+        assertThat(query.path("allowEmptyValue").asBoolean()).isTrue()
     }
 
     @Test
@@ -365,8 +558,110 @@ class SchemaParityTest {
         val apSchema = jsonMapper.readTree(ap.resources.resolve("json-schemes/parity.AnnotatedRecord"))
         assertThat(runtimeSchema("AnnotatedRecord")).isEqualTo(apSchema)
         assertThat(apSchema.path("properties").fieldNames().asSequence().toList())
-            .containsExactlyInAnyOrder("display_name", "label")
-        assertThat(apSchema.path("required").map { it.asText() }).containsExactly("display_name")
+            .containsExactlyInAnyOrder("display_name", "label", "isActive", "getToken", "code")
+        assertThat(apSchema.path("required").map { it.asText() }).containsExactlyInAnyOrder("isActive", "display_name")
+    }
+
+    @Test
+    fun `Kotlin optionality and explicit null are independent`() {
+        val expected = jsonMapper.readTree(
+            // language=json
+            """
+            {
+              "name": {"type":["string","null"]},
+              "names": {"type":["array","null"],"items":{"type":"string"}},
+              "lookup": {"type":["object","null"],"additionalProperties":{"type":"integer","format":"int32"}},
+              "strict": {"type":"string"},
+              "forced": {"type":"string"},
+              "present": {"type":"string"}
+            }
+            """
+        )
+        for (compiler in listOf(ap, ksp)) {
+            val schema = jsonMapper.readTree(compiler.resources.resolve("json-schemes/parity.NullableValues"))
+            assertThat(schema.path("properties")).isEqualTo(expected)
+            assertThat(schema.path("required").map { it.asText() }).containsExactlyInAnyOrder("present", "forced")
+        }
+    }
+
+    @Test
+    fun `only scalar primitive redirects imply required`() {
+        for (compiler in listOf(ap, ksp)) {
+            val schema = jsonMapper.readTree(compiler.resources.resolve("json-schemes/parity.Redirects"))
+            assertThat(schema.path("required").map { it.asText() }).containsExactly("id")
+        }
+        assertThat(runtimeSchema("Redirects").path("required").map { it.asText() }).containsExactly("id")
+    }
+
+    @Test
+    fun `nested arrays and collections keep every container`() {
+        val properties = schema("Containers").path("properties")
+        val matrix = jsonMapper.readTree(
+            // language=json
+            """{"type":"array","items":{"type":"array","items":{"type":"string"}}}"""
+        )
+        assertThat(properties.path("matrix")).isEqualTo(matrix)
+        assertThat(properties.path("nested")).isEqualTo(matrix)
+        assertThat(properties.path("entries")).isEqualTo(jsonMapper.readTree(
+            // language=json
+            """{"type":"array","items":{"type":"object","additionalProperties":{"type":"integer","format":"int32"}}}"""
+        ))
+    }
+
+    @Test
+    fun `generic members use the arguments of their containing type`() {
+        val properties = schema("Containers").path("properties")
+        assertThat(properties.at("/children/properties/items/items/properties/id/type").asText()).isEqualTo("integer")
+        assertThat(properties.at("/labels/properties/items/items/type").asText()).isEqualTo("string")
+        val nested = properties.at("/pages/properties/items/items")
+        assertThat(nested.at("/properties/items/items/properties/id/type").asText()).isEqualTo("integer")
+        assertThat(properties.path("inherited")).isEqualTo(properties.path("children"))
+    }
+
+    @Test
+    fun `expanding generic components refer back to the current specialization`() {
+        val doc = document()
+        val path = doc.at("/components/schemas/Containers/properties/tree").path($$"$ref").asText()
+        assertThat(path).startsWith("#/components/schemas/Tree")
+        val child = doc.at(path.removePrefix("#")).at("/properties/child")
+        assertThat(child.path($$"$ref").asText()).isEqualTo(path)
+    }
+
+    @Test
+    fun `different page arguments resolve to different components`() {
+        val doc = document()
+        val properties = doc.at("/components/schemas/Containers/properties")
+        fun pageItem(name: String): JsonNode {
+            val reference = properties.path(name).path($$"$ref").asText()
+            return doc.at(reference.removePrefix("#")).at("/properties/items/items")
+        }
+
+        assertThat(pageItem("children").path($$"$ref").asText()).isEqualTo("#/components/schemas/Child")
+        assertThat(pageItem("labels").path("type").asText()).isEqualTo("string")
+    }
+
+    @Test
+    fun `Kotlin boolean properties use the Jackson Kotlin wire name`() {
+        val flag = ap.classLoader.loadClass("parity.Flag").getDeclaredConstructor(Boolean::class.java).newInstance(true)
+        val serialized = jacksonObjectMapper().valueToTree<JsonNode>(flag)
+        assertThat(serialized.fieldNames().asSequence().toList()).containsExactly("isActive")
+        assertThat(schema("Flag").path("properties").fieldNames().asSequence().toList()).containsExactly("isActive")
+    }
+
+    @Test
+    fun `custom annotations retain primitive array and renamed class literals`() {
+        val literals = schema("ClassLiterals")
+        assertThat(literals.path("primitive").asText()).isEqualTo("int")
+        assertThat(literals.path("array").asText()).isEqualTo("java.lang.String[]")
+        assertThat(literals.path("alias").asText()).isEqualTo("parity.v1.Alias")
+    }
+
+    @Test
+    fun `dotted component names are preserved in keys and references`() {
+        val doc = document()
+        assertThat(doc.at("/components/schemas/v1.Alias/properties/number/type").asText()).isEqualTo("integer")
+        val schema = doc.path("paths").path("/alias").at("/get/responses/200/content/application~1json/schema")
+        assertThat(schema.path($$"$ref").asText()).isEqualTo("#/components/schemas/v1.Alias")
     }
 
     @Test

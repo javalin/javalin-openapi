@@ -41,11 +41,11 @@ class ReflectionTypeIntrospectorTest {
     }
 
     @Test
-    fun `reads getter nullability`() {
+    fun `distinguishes primitive getters from references with unknown nullability`() {
         val props = accountProperties()
 
         assertThat(props.getValue("age").nullable).isFalse()
-        assertThat(props.getValue("name").nullable).isTrue()
+        assertThat(props.getValue("name").nullable).isNull()
     }
 
     @Test
@@ -53,7 +53,7 @@ class ReflectionTypeIntrospectorTest {
         val props = accountProperties()
 
         assertThat(props.getValue("tags").type.structureType).isEqualTo(StructureType.ARRAY)
-        assertThat(props.getValue("tags").type.fullName).isEqualTo("java.lang.String")
+        assertThat(props.getValue("tags").type.generics.single().fullName).isEqualTo("java.lang.String")
     }
 
     @Test

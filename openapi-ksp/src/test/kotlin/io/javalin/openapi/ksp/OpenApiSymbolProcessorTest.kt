@@ -424,15 +424,17 @@ class OpenApiSymbolProcessorTest {
     }
 
     @Test
-    fun `does not fail when another processor creates OpenApi routes in a later KSP round`() {
-        val (_, result) = compileWithKsp(
+    fun `includes routes and schemas from later rounds in the documents and indexes`() {
+        val (compilation, result) = compileWithKsp(
             SourceFile.kotlin(
                 "InitialRoutes.kt",
                 """
                 package app
                 import io.javalin.openapi.HttpMethod
+                import io.javalin.openapi.JsonSchema
                 import io.javalin.openapi.OpenApi
 
+                @JsonSchema
                 class InitialRoutes {
                     @OpenApi(path = "/initial", methods = [HttpMethod.GET])
                     fun initial() {}
@@ -443,7 +445,12 @@ class OpenApiSymbolProcessorTest {
         )
 
         assertThat(result.exitCode).isEqualTo(KotlinCompilation.ExitCode.OK)
-        assertThat(result.messages).doesNotContain("FileAlreadyExistsException")
+        val paths = compilation.generatedJson("openapi-default.json").path("paths")
+        assertThat(paths.fieldNames().asSequence().toList()).containsExactlyInAnyOrder("/initial", "/generated")
+        assertThat(compilation.generatedJson("openapi-v2.json").path("paths").has("/generated")).isTrue()
+        assertThat(compilation.generatedFile(".index").readLines()).containsExactly("openapi-default.json", "openapi-v2.json")
+        assertThat(compilation.generatedFile("index").readLines()).containsExactly("app.InitialRoutes", "app.GeneratedRoutes")
+        assertThat(compilation.generatedJson("app.GeneratedRoutes").path("type").asText()).isEqualTo("object")
     }
 
     @Test
@@ -554,10 +561,12 @@ private class LaterRoundRouteProcessor(private val codeGenerator: CodeGenerator)
                         package app
 
                         import io.javalin.openapi.HttpMethod
+                        import io.javalin.openapi.JsonSchema
                         import io.javalin.openapi.OpenApi
 
+                        @JsonSchema
                         class GeneratedRoutes {
-                            @OpenApi(path = "/generated", methods = [HttpMethod.GET])
+                            @OpenApi(path = "/generated", methods = [HttpMethod.GET], versions = ["default", "v2"])
                             fun generated() {}
                         }
                         """.trimIndent().toByteArray()

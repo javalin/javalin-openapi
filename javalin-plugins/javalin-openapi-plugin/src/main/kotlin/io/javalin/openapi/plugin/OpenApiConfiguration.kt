@@ -33,8 +33,9 @@ class OpenApiPluginConfiguration @JvmOverloads constructor(
     @JvmField var definitionConfiguration: BiConsumer<String, OpenApiSchemaBuilder>? = null,
     @JvmField var definitionProcessor: DefinitionProcessor? = null,
     @JvmField var resourceClassLoader: ClassLoader? = null,
-    @JvmField var hooks: MutableList<OpenApiHook> = mutableListOf(),
 ) {
+
+    internal val hooks = mutableListOf<OpenApiHook>()
 
     /** Register a hook that extends the document at runtime (e.g. dynamically generated routes) */
     fun withHook(hook: OpenApiHook): OpenApiPluginConfiguration = apply {

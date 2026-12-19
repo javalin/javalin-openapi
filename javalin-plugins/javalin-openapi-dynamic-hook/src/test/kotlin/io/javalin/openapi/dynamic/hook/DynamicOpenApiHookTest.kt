@@ -10,8 +10,33 @@ import io.javalin.router.Endpoint
 import kong.unirest.Unirest
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.net.URLClassLoader
 
 class DynamicOpenApiHookTest {
+
+    @Test
+    fun `an empty index from JSON Schema processing still serves the default document`(@TempDir resources: File) {
+        val index = resources.resolve("openapi-plugin/.index")
+        index.parentFile.mkdirs()
+        index.createNewFile()
+
+        URLClassLoader(arrayOf(resources.toURI().toURL()), null).use { loader ->
+            val app = Javalin.start { config ->
+                config.jetty.port = 0
+                config.registerPlugin(OpenApiPlugin { it.withResourceClassLoader(loader).withHook(RegisteredRoutesHook()) })
+                config.routes.get("/users") { }
+            }
+
+            try {
+                val document = jsonMapper.readTree(Unirest.get("http://localhost:${app.port()}/openapi").asString().body)
+                assertThat(document.at("/paths/~1users/get/responses").has("200")).isTrue()
+            } finally {
+                app.stop()
+            }
+        }
+    }
 
     @Test
     fun `autogenerates docs for registered user routes`() {

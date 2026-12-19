@@ -217,7 +217,7 @@ schema.path("/users").operation("get") {
 val json = schema.toJson()
 ```
 
-Reopening an existing operation preserves all fields - only the fields you set are changed. This makes it safe to layer runtime additions on top of compile-time output.
+Reopening an operation keeps its existing responses and security requirements, including an explicit `security: []` that opts out of global security.
 
 ## Auto-generating Docs for Registered Routes
 
@@ -225,7 +225,7 @@ For a springdoc-style experience - documenting routes that are registered progra
 
 ```kotlin [Gradle (Kotlin)]
 dependencies {
-    val openapi = "7.2.4"
+    val openapi = "7.3.1-RC.1"
     implementation("io.javalin.community.openapi:javalin-openapi-dynamic-hook:$openapi")
 }
 ```
@@ -241,7 +241,9 @@ Javalin.start { config ->
 }
 ```
 
-Every newly discovered route is documented with its path, method, path parameters (typed as `string`), and a default `200` response. Existing operations from compile-time documentation are left unchanged unless the route carries runtime metadata.
+The hook adds new routes to every version. It respects `@OpenApi(ignore = true)` and `versions` when you build with the matching annotation processor or KSP plugin. Rebuild older documents to include this information.
+
+New routes get string path parameters and a `200` response unless you declare other responses. Runtime metadata extends existing operations without replacing their documented responses.
 
 Routes registered by `OpenApiPlugin`, `SwaggerPlugin`, and `ReDocPlugin` are excluded by default, including custom UI and WebJar paths. Add prefix exclusions for your own non-API routes:
 
@@ -273,7 +275,7 @@ config.routes.addEndpoint(
 )
 ```
 
-For newly discovered operations, the path-parameter skeleton is auto-added before your metadata is applied. Existing operations retain their parameters, and referenced types (e.g. `User`) are emitted into `components/schemas`.
+The hook reuses compiled schemas for the same class. Give different classes with the same component name distinct names using `@OpenApiName`. When loading plain JSON without type information, the hook only reuses an identical schema.
 
 ::: warning
 The document is built on its first request, so routes registered after that request are not included. Runtime reflection cannot see CLASS-retention annotations or automatically discover discriminator subtypes. Runtime reflection is opt-in: it only happens when you add this module and register the hook, so the compile-time backends stay reflection-free.

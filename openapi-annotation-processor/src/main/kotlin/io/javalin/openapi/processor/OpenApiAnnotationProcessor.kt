@@ -14,6 +14,7 @@ import io.javalin.openapi.experimental.OpenApiAnnotationProcessorParameters.Info
 import io.javalin.openapi.processor.configuration.OpenApiPrecompileScriptingEngine
 import io.javalin.openapi.processor.generators.JsonSchemaGenerator
 import io.javalin.openapi.processor.generators.OpenApiGenerator
+import io.javalin.openapi.schema.OpenApiDocuments
 import javax.annotation.processing.AbstractProcessor
 import javax.annotation.processing.ProcessingEnvironment
 import javax.annotation.processing.RoundEnvironment
@@ -23,10 +24,14 @@ import javax.tools.Diagnostic.Kind.NOTE
 
 open class OpenApiAnnotationProcessor : AbstractProcessor() {
 
-    companion object {
-        internal lateinit var context: AnnotationProcessorContext
-    }
+    internal lateinit var context: AnnotationProcessorContext
+        private set
 
+    private val documents = OpenApiDocuments()
+    private val openApiGenerator by lazy { OpenApiGenerator(context = context, documents = documents) }
+    private val jsonSchemaGenerator by lazy { JsonSchemaGenerator(context = context, documents = documents) }
+
+    @OptIn(ExperimentalCompileOpenApiConfiguration::class)
     override fun init(processingEnv: ProcessingEnvironment) {
         context = AnnotationProcessorContext(
             parameters = OpenApiAnnotationProcessorParameters(
@@ -39,28 +44,26 @@ open class OpenApiAnnotationProcessor : AbstractProcessor() {
             env = processingEnv,
             trees = AnnotationProcessorTools.createTrees(processingEnv)
         )
+        OpenApiPrecompileScriptingEngine(context).load()?.configure(context.configuration)
     }
 
-    @OptIn(ExperimentalCompileOpenApiConfiguration::class)
     override fun process(annotations: Set<TypeElement>, roundEnv: RoundEnvironment): Boolean {
         if (roundEnv.processingOver()) {
+            openApiGenerator.finish()
             return false
         }
-        context.roundEnv = roundEnv
-
-        val openApiPrecompileScriptingEngine = OpenApiPrecompileScriptingEngine()
-        val configurer = openApiPrecompileScriptingEngine.load()
-        configurer?.configure(context.configuration)
 
         context.inDebug {
             it.printMessage(NOTE, "OpenApi | Debug mode enabled")
         }
 
-        val openApiGenerator = OpenApiGenerator()
-        openApiGenerator.generate(roundEnv)
-
-        val jsonSchemaGenerator = JsonSchemaGenerator()
-        jsonSchemaGenerator.generate(roundEnv)
+        context.roundEnv = roundEnv
+        try {
+            openApiGenerator.generate(roundEnv)
+            jsonSchemaGenerator.generate(roundEnv)
+        } finally {
+            context.roundEnv = null
+        }
 
         return true
     }
