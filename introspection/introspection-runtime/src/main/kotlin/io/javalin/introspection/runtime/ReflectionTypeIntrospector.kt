@@ -6,6 +6,7 @@ import io.javalin.introspection.AnnotationSet
 import io.javalin.introspection.ArrayDefinition
 import io.javalin.introspection.ClassDefinition
 import io.javalin.introspection.EnumConstant
+import io.javalin.introspection.FLUENT_ACCESSOR_ANNOTATION
 import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.PropertyProjection
 import io.javalin.introspection.StructureType
@@ -69,17 +70,32 @@ private fun reflect(
 }
 
 private fun declared(erasure: Class<*>, arguments: List<ClassDefinition> = emptyList()): ClassDefinition {
-    fun argument(index: Int): ClassDefinition =
-        arguments.getOrElse(index) { ReflectionClassDefinition(Any::class.java) }
+    fun containerArguments(target: Class<*>): List<ClassDefinition> {
+        var current = erasure
+        var resolved = arguments
+        while (current != target) {
+            val parents = listOfNotNull(current.genericSuperclass) + current.genericInterfaces
+            val parent = parents.firstOrNull {
+                val raw = (it as? ParameterizedType)?.rawType ?: it
+                raw is Class<*> && target.isAssignableFrom(raw)
+            } ?: break
+            val bindings: Bindings = current.typeParameters.zip(resolved).toMap()
+            resolved = (parent as? ParameterizedType)?.actualTypeArguments.orEmpty().map { reflect(it, bindings) }
+            current = ((parent as? ParameterizedType)?.rawType ?: parent) as Class<*>
+        }
+        return target.typeParameters.indices.map { index ->
+            resolved.getOrElse(index) { ReflectionClassDefinition(Any::class.java) }
+        }
+    }
 
     return when {
         Map::class.java.isAssignableFrom(erasure) -> ReflectionClassDefinition(
             erasure = erasure,
-            generics = listOf(argument(0), argument(1)),
+            generics = containerArguments(Map::class.java),
             structureType = DICTIONARY,
         )
         Collection::class.java.isAssignableFrom(erasure) -> ArrayDefinition(
-            item = argument(0),
+            item = containerArguments(Collection::class.java).single(),
             source = erasure,
             fullName = erasure.canonicalName ?: erasure.name,
         )
@@ -207,7 +223,7 @@ private fun Method.toProperty(bindings: Bindings): PropertyProjection =
     PropertyProjection(
         name = when {
             name.startsWith("is") && declaringClass.isAnnotationPresent(Metadata::class.java) &&
-                declaringClass.declaredFields.any { it.name == name } -> name
+                returnType == Boolean::class.javaPrimitiveType -> name
             else -> propertyName(name)
         },
         type = reflect(genericReturnType, bindings = bindings),
@@ -219,7 +235,7 @@ private fun Method.toProperty(bindings: Bindings): PropertyProjection =
     )
 
 private fun Method.isPropertyGetter(): Boolean =
-    isGetterName(name) || annotations.any { it.annotationClass.simpleName == "OpenApiName" }
+    isGetterName(name) || annotations.any { it.annotationClass.java.name == FLUENT_ACCESSOR_ANNOTATION }
 
 private fun visibilityOf(modifiers: Int): MemberVisibility =
     when {

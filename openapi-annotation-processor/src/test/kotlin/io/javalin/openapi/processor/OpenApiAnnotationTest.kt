@@ -15,10 +15,14 @@ import net.javacrumbs.jsonunit.assertj.assertThatJson
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import io.javalin.openapi.OpenApiLoader
+import java.net.URLClassLoader
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
+import javax.annotation.processing.AbstractProcessor
 import javax.annotation.processing.RoundEnvironment
+import javax.lang.model.SourceVersion
 import javax.lang.model.element.TypeElement
 import javax.tools.JavaFileObject
 import javax.tools.SimpleJavaFileObject
@@ -223,40 +227,93 @@ internal class OpenApiAnnotationTest : OpenApiAnnotationProcessorSpecification()
             .containsKey("/second")
         assertThatJson(document).inPath("$.paths['/first']").isObject.containsKey("get")
         assertThatJson(document).inPath("$.paths['/second']").isObject.containsKey("post")
+        assertThatJson(document).inPath("$.paths['/first'].get.security").isArray.hasSize(1)
     }
 
     @Test
     fun should_include_routes_and_standalone_schemas_from_later_rounds(@TempDir output: Path) {
-        val processor = object : OpenApiAnnotationProcessor() {
+        val generator = object : AbstractProcessor() {
+            override fun getSupportedAnnotationTypes() = setOf("app.Generate")
+            override fun getSupportedSourceVersion() = SourceVersion.latestSupported()
+
             override fun process(annotations: Set<TypeElement>, roundEnv: RoundEnvironment): Boolean {
-                if (roundEnv.rootElements.any { it.simpleName.contentEquals("RepeatableRoutes") }) {
-                    context.env.filer.createSourceFile("app.Later").openWriter().use {
+                if (annotations.isNotEmpty()) {
+                    processingEnv.filer.createSourceFile("app.Later").openWriter().use {
                         it.write(
                             """
                             package app;
-                            @io.javalin.openapi.OpenApi(path = "/later", versions = {"default", "v2"})
-                            @io.javalin.openapi.JsonSchema
-                            class Later {}
+                            import io.javalin.openapi.*;
+
+                            @OpenApi(path = "/later", versions = {"default", "v2"},
+                                responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = Shape.class)))
+                            @JsonSchema
+                            class Later {
+                                public int getId() { return 1; }
+                            }
+
+                            @DiscriminatorMappingName("square")
+                            class Square implements Shape {
+                                public int getLength() { return 1; }
+                            }
                             """.trimIndent()
                         )
                     }
                 }
-                return super.process(annotations, roundEnv)
+                return true
             }
         }
-        compileRoutes(output = output, processor = processor)
+        compileRoutes(
+            output = output,
+            processor = OpenApiAnnotationProcessor(),
+            generator = generator,
+            replacement = """
+                import io.javalin.openapi.*;
 
+                @interface Generate {}
+                @OneOf({}) interface Shape {}
+
+                @Generate
+                @JsonSchema
+                @OpenApi(path = "/first", responses = @OpenApiResponse(status = "200", content = @OpenApiContent(from = Later.class)))
+                @OpenApi(path = "/second")
+                class RepeatableRoutes {
+                    public Later getLater() { return null; }
+                }
+            """.trimIndent()
+        )
+
+        val schema = Files.readString(output.resolve("json-schemes/app.RepeatableRoutes"))
+        assertThatJson(schema).inPath("$.properties.later.properties.id.type").isEqualTo("integer")
         val document = Files.readString(output.resolve("openapi-plugin/openapi-default.json"))
         assertThatJson(document).inPath("$.paths").isObject.containsKeys("/first", "/second", "/later")
+        assertThatJson(document).inPath("$.components.schemas.Later.properties.id.type").isEqualTo("integer")
+        assertThatJson(document).inPath("$.components.schemas.Shape.oneOf[0]['\$ref']").isEqualTo("#/components/schemas/Square")
         assertThat(Files.readAllLines(output.resolve("openapi-plugin/.index"))).containsExactly("openapi-default.json", "openapi-v2.json")
         assertThat(Files.readAllLines(output.resolve("json-schemes/index"))).containsExactly("app.RepeatableRoutes", "app.Later")
     }
 
-    private fun compileRoutes(output: Path, processor: OpenApiAnnotationProcessor) {
+    @Test
+    fun should_clear_indexes_when_the_last_document_is_removed(@TempDir output: Path) {
+        compileRoutes(output, OpenApiAnnotationProcessor())
+        compileRoutes(output, OpenApiAnnotationProcessor(), "class RepeatableRoutes {}")
+
+        assertThat(Files.readString(output.resolve("json-schemes/index"))).isEmpty()
+        URLClassLoader(arrayOf(output.toUri().toURL()), null).use { loader ->
+            assertThat(OpenApiLoader(loader).loadVersion("default")).isNull()
+            assertThat(OpenApiLoader(loader).loadOpenApiSchemes()).containsExactlyEntriesOf(mapOf("default" to "{}"))
+        }
+    }
+
+    private fun compileRoutes(
+        output: Path,
+        processor: OpenApiAnnotationProcessor,
+        replacement: String? = null,
+        generator: AbstractProcessor? = null,
+    ) {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A JDK is required (no system Java compiler)" }
         val source = object : SimpleJavaFileObject(URI.create("string:///app/RepeatableRoutes.java"), JavaFileObject.Kind.SOURCE) {
             override fun getCharContent(ignoreEncodingErrors: Boolean): CharSequence =
-                """
+                replacement?.let { "package app; $it" } ?: """
                 package app;
 
                 import io.javalin.openapi.HttpMethod;
@@ -264,8 +321,10 @@ internal class OpenApiAnnotationTest : OpenApiAnnotationProcessorSpecification()
 
                 @io.javalin.openapi.JsonSchema
                 class RepeatableRoutes {
-                    @OpenApi(path = "/first", methods = HttpMethod.GET)
-                    @OpenApi(path = "/second", methods = HttpMethod.POST)
+                    @OpenApi(path = "/first", methods = HttpMethod.GET,
+                        queryParams = @io.javalin.openapi.OpenApiParam(name = "q"),
+                        security = @io.javalin.openapi.OpenApiSecurity(name = "token"))
+                    @io.javalin.openapi.OpenApis({@OpenApi(path = "/second", methods = HttpMethod.POST)})
                     public void routes() {
                     }
                 }
@@ -277,7 +336,7 @@ internal class OpenApiAnnotationTest : OpenApiAnnotationProcessorSpecification()
             "-s", output.resolve("generated").toString(),
         )
         val task = compiler.getTask(null, null, null, options, null, listOf(source))
-        task.setProcessors(listOf(processor))
+        task.setProcessors(listOfNotNull(processor, generator))
         assertThat(task.call()).isTrue()
     }
 

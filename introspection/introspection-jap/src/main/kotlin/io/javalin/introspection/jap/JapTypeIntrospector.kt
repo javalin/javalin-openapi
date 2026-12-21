@@ -7,6 +7,7 @@ import io.javalin.introspection.ArrayDefinition
 import io.javalin.introspection.ClassDefinition
 import io.javalin.introspection.CompileTimeIntrospector
 import io.javalin.introspection.EnumConstant
+import io.javalin.introspection.FLUENT_ACCESSOR_ANNOTATION
 import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.MemberVisibility
 import io.javalin.introspection.PropertyProjection
@@ -81,17 +82,25 @@ class JapTypeIntrospector(
             is DeclaredType -> {
                 val erasure = types.erasure(mirror)
 
-                fun argument(index: Int): ClassDefinition =
-                    resolve(mirror.typeArguments.getOrElse(index) { objectMirror() }, visiting = visiting)
+                fun argument(index: Int, container: String): ClassDefinition {
+                    val target = erasureOf(container)
+                    var current = mirror
+                    while (!types.isSameType(types.erasure(current), target)) {
+                        current = types.directSupertypes(current).filterIsInstance<DeclaredType>()
+                            .firstOrNull { types.isAssignable(types.erasure(it), target) } ?: break
+                    }
+                    val arguments = (current as DeclaredType).typeArguments
+                    return resolve(arguments.getOrElse(index) { objectMirror() }, visiting = visiting)
+                }
 
                 when {
                     types.isAssignable(erasure, erasureOf("java.util.Map")) -> Definition(
                         mirror = mirror,
-                        generics = listOf(argument(0), argument(1)),
+                        generics = listOf(argument(0, "java.util.Map"), argument(1, "java.util.Map")),
                         structureType = DICTIONARY,
                     )
                     types.isAssignable(erasure, erasureOf("java.util.Collection")) -> ArrayDefinition(
-                        item = argument(0),
+                        item = argument(0, "java.util.Collection"),
                         source = mirror,
                         fullName = erasure.toString(),
                     )
@@ -212,7 +221,7 @@ class JapTypeIntrospector(
                     element.kind != ElementKind.RECORD && member is VariableElement && member.isInstanceField() -> {
                         PropertyProjection(
                             name = member.simpleName.toString(),
-                            type = resolve(types.asMemberOf(mirror, member)),
+                            type = resolve(types.asMemberOf(receiver, member)),
                             accessor = Accessor.FIELD,
                             visibility = member.visibility(),
                             transient = Modifier.TRANSIENT in member.modifiers,
@@ -226,15 +235,21 @@ class JapTypeIntrospector(
             return recordProperties + otherProperties
         }
 
+        private val receiver: DeclaredType
+            get() = when {
+                mirror.typeArguments.isEmpty() && element.typeParameters.isNotEmpty() -> element.asType() as DeclaredType
+                else -> mirror
+            }
+
         private fun returnTypeOf(getter: ExecutableElement): TypeMirror =
-            (types.asMemberOf(mirror, getter) as ExecutableType).returnType
+            (types.asMemberOf(receiver, getter) as ExecutableType).returnType
 
         private fun ExecutableElement.propertyName(): String {
             val name = simpleName.toString()
             val owner = enclosingElement
             return when {
                 name.startsWith("is") && owner.getAnnotation(Metadata::class.java) != null &&
-                    owner.enclosedElements.any { it.kind == ElementKind.FIELD && it.simpleName == simpleName } -> name
+                    returnType.kind == TypeKind.BOOLEAN -> name
                 else -> propertyName(name)
             }
         }
@@ -247,7 +262,7 @@ class JapTypeIntrospector(
                 returnType.kind == TypeKind.VOID -> false
                 else ->
                     isGetterName(simpleName.toString()) ||
-                        annotationMirrors.any { it.annotationType.asElement().simpleName.contentEquals("OpenApiName") }
+                        annotationMirrors.any { it.annotationType.toString() == FLUENT_ACCESSOR_ANNOTATION }
             }
 
         private fun VariableElement.isInstanceField(): Boolean =

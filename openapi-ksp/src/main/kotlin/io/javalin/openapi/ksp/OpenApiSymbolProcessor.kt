@@ -9,6 +9,7 @@ import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
 import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import io.javalin.introspection.ksp.UnresolvedTypeException
 import io.javalin.openapi.JsonSchema
 import io.javalin.openapi.OpenApi
 import io.javalin.openapi.OpenApis
@@ -23,62 +24,52 @@ class OpenApiSymbolProcessor(
     private val options: Map<String, String>,
 ) : SymbolProcessor {
 
-    private val documents = OpenApiDocuments()
+    private var documents = OpenApiDocuments()
+    private var unresolved: String? = null
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
         val context = KspSchemaContext(resolver = resolver, logger = logger)
-        generateJsonSchemas(resolver = resolver, context = context)
-        generateOpenApiDocuments(resolver = resolver, context = context)
+        val introspector = context.introspector
+        val schemas =
+            introspector
+                .symbolsAnnotatedWith(JsonSchema::class.java)
+                .filterIsInstance<KSClassDeclaration>()
+                .toList()
+        val routes =
+            introspector
+                .symbolsAnnotatedWith(OpenApi::class.java, OpenApis::class.java)
+                .toList()
+
+        this.documents = OpenApiDocuments()
+        this.unresolved = null
+        try {
+            for (declaration in schemas) {
+                val annotation = context.annotationsOf(declaration).find(JsonSchema::class.java)
+                if (annotation?.get("generateResource")?.asBoolean() == false) continue
+                val type = context.introspect(declaration.asStarProjectedType())
+                val name = declaration.qualifiedName?.asString() ?: type.fullName
+                val schema = context.typeSchemaGenerator.createTypeSchema(type, inlineRefs = true)
+                documents.addJsonSchema(name = name, content = schema.toJsonSchemaString())
+            }
+
+            val generator = OpenApiSchemaGenerator(
+                context = context,
+                title = options[OPENAPI_INFO_TITLE] ?: "",
+                version = options[OPENAPI_INFO_VERSION] ?: "",
+            )
+            generator.generateVersionedSchemas(routes.map(context::annotationsOf), documents)
+        } catch (failure: UnresolvedTypeException) {
+            this.unresolved = failure.type
+            return (schemas + routes).distinct()
+        }
         return emptyList()
     }
 
-    private fun generateJsonSchemas(resolver: Resolver, context: KspSchemaContext) {
-        val declarations =
-            resolver
-                .getSymbolsWithAnnotation(JsonSchema::class.qualifiedName!!)
-                .filterIsInstance<KSClassDeclaration>()
-
-        for (declaration in declarations) {
-            val type = context.introspect(declaration.asStarProjectedType())
-            val annotation = context.annotationsOf(type).find(JsonSchema::class.java)
-            if (annotation?.get("generateResource")?.asBoolean() == false) {
-                continue
-            }
-
-            val name = declaration.qualifiedName?.asString() ?: type.fullName
-            val schema = context.typeSchemaGenerator.createTypeSchema(type, inlineRefs = true)
-            documents.addJsonSchema(name = name, content = schema.toJsonSchemaString())
-        }
-    }
-
-    private fun generateOpenApiDocuments(resolver: Resolver, context: KspSchemaContext) {
-        val routes =
-            (resolver.getSymbolsWithAnnotation(OpenApi::class.qualifiedName!!) +
-                resolver.getSymbolsWithAnnotation(OpenApis::class.qualifiedName!!))
-                .distinct()
-                .flatMap { annotated ->
-                    context
-                        .annotationsOf(annotated)
-                        .findAll(OpenApi::class.java)
-                        .map { it.values }
-                }
-                .toList()
-
-        if (routes.isEmpty()) {
-            return
-        }
-
-        val generator = OpenApiSchemaGenerator(
-            context = context,
-            title = options[OPENAPI_INFO_TITLE] ?: "",
-            version = options[OPENAPI_INFO_VERSION] ?: "",
-        )
-
-        generator.generateVersionedSchemas(routes = routes, documents = documents)
-    }
-
     override fun finish() {
-        documents.writeTo(::writeResource)
+        when (val type = unresolved) {
+            null -> documents.writeTo(::writeResource)
+            else -> logger.error("OpenAPI could not resolve $type")
+        }
     }
 
     private fun writeResource(path: String, content: String) {

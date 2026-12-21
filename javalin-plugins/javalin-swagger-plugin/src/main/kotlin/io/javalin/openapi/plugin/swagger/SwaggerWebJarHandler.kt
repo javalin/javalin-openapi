@@ -12,7 +12,7 @@ internal class SwaggerWebJarHandler(
 ) : Handler, OpenApiPluginRouteHandler {
 
     override fun handle(context: Context) {
-        val resourceRootPath = "META-INF/resources$swaggerWebJarPath"
+        val resourceRootPath = "META-INF/resources/webjars/swagger-ui"
 
         val requestedResource = context.path()
             .replaceFirst(context.contextPath(), "")

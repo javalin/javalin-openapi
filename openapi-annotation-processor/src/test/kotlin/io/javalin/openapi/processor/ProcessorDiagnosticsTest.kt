@@ -40,6 +40,7 @@ internal class ProcessorDiagnosticsTest {
         assertThat(diagnostics)
             .filteredOn { it.kind == Diagnostic.Kind.WARNING }
             .anySatisfy {
+                assertThat(it.lineNumber).isPositive()
                 assertThat(it.getMessage(null)).contains("OpenApi generator cannot find matching mime type defined")
             }
     }
@@ -130,9 +131,55 @@ internal class ProcessorDiagnosticsTest {
             .contains("OpenApi | Generating schema for Renamed")
     }
 
+    @Test
+    fun should_reject_colliding_version_names() {
+        val diagnostics = compile(
+            """
+            import io.javalin.openapi.OpenApi;
+            @OpenApi(path="/a", versions="internal beta")
+            @OpenApi(path="/b", versions="internal-beta")
+            class Routes {}
+            """.trimIndent(),
+            success = false,
+        )
+        assertThat(diagnostics.any { it.getMessage(null).contains("share the filename") }).isTrue()
+    }
+
+    @Test
+    fun should_locate_missing_content_property_types() {
+        val diagnostics = compile(
+            """
+            import io.javalin.openapi.*;
+            @OpenApi(path="/a", responses=@OpenApiResponse(status="200", content=@OpenApiContent(
+                mimeType="application/json", properties=@OpenApiContentProperty(name="payload"))))
+            class Routes {}
+            """.trimIndent(),
+            success = false,
+        )
+        assertThat(diagnostics).anySatisfy {
+            assertThat(it.getMessage(null)).contains("payload", "type or from")
+            assertThat(it.lineNumber).isPositive()
+        }
+    }
+
+    @Test
+    fun should_reject_conflicting_template_names() {
+        val diagnostics = compile(
+            """
+            import io.javalin.openapi.*;
+            @OpenApi(path="/items/{id}")
+            @OpenApi(path="/items/{number}", methods=HttpMethod.POST)
+            class Routes {}
+            """.trimIndent(),
+            success = false,
+        )
+        assertThat(diagnostics.any { it.getMessage(null).contains("Conflicting path") }).isTrue()
+    }
+
     private fun compile(
         sourceCode: String,
         processor: Processor = OpenApiAnnotationProcessor(),
+        success: Boolean = true,
     ): List<Diagnostic<out JavaFileObject>> {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A JDK is required (no system Java compiler)" }
         val diagnostics = DiagnosticCollector<JavaFileObject>()
@@ -148,7 +195,7 @@ internal class ProcessorDiagnosticsTest {
         val task = compiler.getTask(null, null, diagnostics, options, null, listOf(source))
         task.setProcessors(listOf(processor))
 
-        assertThat(task.call()).isTrue()
+        assertThat(task.call()).isEqualTo(success)
         return diagnostics.diagnostics
     }
 

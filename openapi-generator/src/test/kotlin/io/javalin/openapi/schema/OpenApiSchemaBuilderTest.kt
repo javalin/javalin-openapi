@@ -739,6 +739,28 @@ internal class OpenApiSchemaBuilderTest {
     inner class Components {
 
         @Test
+        fun `adding a discriminator does not pull in filtered dependencies`() {
+            val schema = builder()
+            schema.referenceUser("one.User")
+            val string = OpenApiType(simpleName = "String", fullName = "java.lang.String")
+            val user = OpenApiType(
+                simpleName = "User",
+                fullName = "one.User",
+                extra = mutableListOf(CustomProperty(name = "kind", type = string)),
+            )
+            val hidden = OpenApiType(simpleName = "Internal", fullName = "one.Internal")
+            schema.addComponentSchema("Owner", ResultScheme(createObjectNode(), setOf(user)))
+            schema.resolveComponentReferences { type ->
+                assertThat(type).isEqualTo(user)
+                val result = createObjectNode()
+                result.putObject("properties").putObject("kind").put("type", "string")
+                ResultScheme(result, setOf(hidden))
+            }
+            assertThatJson(schema.toJson()).inPath("$.components.schemas.User.properties.kind.type").isEqualTo("string")
+            assertThat(schema.hasComponentSchema("Internal")).isFalse()
+        }
+
+        @Test
         fun `generic references without backend definitions still have distinct identities`() {
             val schema = builder()
             val arguments = listOf("Integer", "String")
@@ -1084,6 +1106,59 @@ internal class OpenApiSchemaBuilderTest {
 
     @Nested
     inner class MergeBehavior {
+
+        @Test
+        fun `only the final response contributes references after replacement and rollback`() {
+            val document = builder()
+            val path = document.path("/users")
+            fun edit(owner: String, fail: Boolean = false) {
+                val type = OpenApiType(simpleName = "User", fullName = "$owner.User")
+                path.operation("get") {
+                    responses {
+                        response("200") {
+                            content {
+                                mediaType("application/json") {
+                                    schema(ResultScheme(createObjectNode().put("type", "object"), setOf(type)))
+                                }
+                            }
+                        }
+                    }
+                    check(!fail)
+                }
+            }
+
+            edit("first")
+            assertThatThrownBy { edit("failed", fail = true) }.isInstanceOf(IllegalStateException::class.java)
+            edit("final")
+            document.resolveComponentReferences { type ->
+                assertThat(type.fullName).isEqualTo("final.User")
+                ResultScheme(createObjectNode(), emptySet())
+            }
+            assertThat(document.hasComponentSchema("User")).isTrue()
+        }
+
+        @Test
+        fun `nested edits retain extensions links and examples`() {
+            val document = OpenApiSchemaBuilder.fromJson(
+                // language=json
+                """
+                {"paths":{"/file":{"post":{
+                  "requestBody":{"x-body":true,"content":{}},
+                  "responses":{"200":{"links":{},"x-response":true,"content":{"text/plain":{"examples":{},"x-media":true}}}}
+                }}}}
+                """.trimIndent()
+            )
+            document.path("/file").operation("post") {
+                requestBody { required(true) }
+                responses {
+                    response("200") {
+                        description("OK")
+                        content { mediaType("text/plain") {} }
+                    }
+                }
+            }
+            assertThat(document.toJson()).contains("x-body", "x-response", "x-media", "links", "examples")
+        }
 
         @Test
         fun `failed operation edit leaves the published document unchanged`() {

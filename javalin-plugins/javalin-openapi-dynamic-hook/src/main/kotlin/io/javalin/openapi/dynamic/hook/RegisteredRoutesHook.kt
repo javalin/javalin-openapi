@@ -1,5 +1,6 @@
 package io.javalin.openapi.dynamic.hook
 
+import io.javalin.openapi.HttpMethod
 import io.javalin.openapi.OpenApiPluginRouteHandler
 import io.javalin.openapi.dynamic.ReflectionSchemaContext
 import io.javalin.openapi.formatOpenApiPath
@@ -25,9 +26,9 @@ class RegisteredRoutesHookConfiguration {
         }
     }
 
-    internal fun ignores(endpoint: Endpoint): Boolean =
+    internal fun ignores(endpoint: Endpoint, normalize: (String) -> String): Boolean =
         (ignoreDefaultRoutes && endpoint.handler is OpenApiPluginRouteHandler) ||
-            ignoredPathPrefixes.any { endpoint.path.matchesPathPrefix(it) }
+            ignoredPathPrefixes.any { normalize(endpoint.path).matchesPathPrefix(normalize(it)) }
 
     private fun normalizePathPrefix(prefix: String): String {
         val normalized = prefix.removeSuffix("/*").trimEnd('/').ifEmpty { "/" }
@@ -49,23 +50,46 @@ class RegisteredRoutesHook @JvmOverloads constructor(
         val schemaContext = ReflectionSchemaContext()
         context.builder.openApiVersion("3.1.0").ensureInfo()
 
+        val router = context.state.router
+        fun normalize(path: String): String {
+            var result = formatOpenApiPath(path)
+            if (router.treatMultipleSlashesAsSingleSlash) result = result.replace(Regex("/+"), "/")
+            if (router.ignoreTrailingSlashes) result = result.trimEnd('/').ifEmpty { "/" }
+            if (router.caseInsensitiveRoutes) result = result.lowercase()
+            return result
+        }
+
+        fun key(path: String): String =
+            normalize(path).replace(PATH_PARAM, "{}")
+
+        val paths = context.builder.pathNames().associateByTo(mutableMapOf(), ::key)
+        val declared = context.builder.declaredOperations.mapTo(mutableSetOf()) { operation ->
+            operation.substringBefore(' ') + " " + key(operation.substringAfter(' '))
+        }
+
         for (handler in context.state.internalRouter.allHttpHandlers()) {
             val endpoint = handler.endpoint
-            if (!endpoint.method.isHttpMethod || config.ignores(endpoint)) {
+            if (HttpMethod.entries.none { it.name == endpoint.method.name() } || config.ignores(endpoint, ::normalize)) {
                 continue
             }
 
-            val path = formatOpenApiPath(endpoint.path)
+            val template = key(endpoint.path)
+            val path = paths[template] ?: formatOpenApiPath(endpoint.path)
             val method = endpoint.method.name().lowercase()
             val metadata = endpoint.metadata(OpenApiMetadata::class.java)
             val operationAlreadyDocumented = context.builder.hasOperation(path, method)
 
             when {
                 operationAlreadyDocumented && metadata == null -> continue
-                !operationAlreadyDocumented && context.builder.wasDeclared(path, method) -> continue
+                !operationAlreadyDocumented && "$method $template" in declared -> continue
             }
 
+            paths[template] = path
             val pathParams = PATH_PARAM.findAll(path).map { it.groupValues[1] }.toList()
+            if (metadata != null) {
+                val registered = PATH_PARAM.findAll(formatOpenApiPath(endpoint.path)).map { it.groupValues[1] }.toList()
+                require(registered == pathParams) { "Conflicting path parameter names: $path and ${endpoint.path}" }
+            }
             context.builder.path(path).operation(method) {
                 if (!operationAlreadyDocumented && pathParams.isNotEmpty()) {
                     parameters {

@@ -16,7 +16,6 @@ import io.javalin.openapi.experimental.OpenApiType
 import io.javalin.openapi.experimental.SchemaGenerationContext
 import io.javalin.openapi.experimental.mergeExtraFrom
 import io.javalin.openapi.experimental.processor.shared.createArrayNode
-import io.javalin.openapi.experimental.processor.shared.createJsonObjectOf
 import io.javalin.openapi.experimental.processor.shared.createObjectNode
 import io.javalin.openapi.experimental.processor.shared.toJsonObject
 import io.javalin.introspection.ClassDefinition as RawType
@@ -93,21 +92,14 @@ fun ObjectNode.createComposition(
     }
 
     val compositionValues = createArrayNode()
-    if (inlineRefs) {
-        for (ref in refs) {
-            val result = context.typeSchemaGenerator.createTypeSchema(
-                type = ref,
-                inlineRefs = true,
-                requireNonNullsByDefault = requiresNonNulls,
-            )
-            result.references.forEach { references.addReference(it) }
-            compositionValues.add(result.json)
-        }
-    } else {
-        for (ref in refs) {
-            references.addReference(ref)
-            compositionValues.add(createJsonObjectOf($$"$ref", "#/components/schemas/${ref.componentName}"))
-        }
+    for (ref in refs) {
+        val result = context.typeSchemaGenerator.createEmbeddedTypeDescription(
+            type = ref,
+            inlineRefs = inlineRefs,
+            requiresNonNulls = requiresNonNulls,
+        )
+        result.references.forEach { references.addReference(it) }
+        compositionValues.add(result.json)
     }
     set<JsonNode>(propertyComposition.type.propertyName, compositionValues)
 

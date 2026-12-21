@@ -10,7 +10,8 @@ interface AnnotationSet {
 
     fun contains(simpleName: String): Boolean
 
-    fun contains(type: Class<out Annotation>): Boolean = find(type) != null
+    fun contains(type: Class<out Annotation>): Boolean =
+        find(type) != null
 
 }
 
@@ -22,26 +23,33 @@ interface AnnotationProjection {
 
     val values: Map<String, Any?>
 
-    operator fun get(member: String): AnnotationValue = AnnotationValue(values[member])
+    operator fun get(member: String): AnnotationValue =
+        AnnotationValue(values[member])
 
 }
 
 data class AnnotationValue(private val value: Any?) {
 
-    fun raw(): Any? = value
+    fun raw(): Any? =
+        value
 
-    fun asString(): String? = value as? String
+    fun asString(): String? =
+        value as? String
 
-    fun asBoolean(): Boolean? = value as? Boolean
+    fun asBoolean(): Boolean? =
+        value as? Boolean
 
-    fun asClassDefinition(): ClassDefinition? = value as? ClassDefinition
+    fun asClassDefinition(): ClassDefinition? =
+        value as? ClassDefinition
 
     fun asClassDefinitions(): List<ClassDefinition> =
         asList().filterIsInstance<ClassDefinition>()
 
-    fun asList(): List<*> = value as? List<*> ?: emptyList<Any?>()
+    fun asList(): List<*> =
+        value as? List<*> ?: emptyList<Any?>()
 
-    fun asMap(): Map<*, *>? = value as? Map<*, *>
+    fun asMap(): Map<*, *>? =
+        value as? Map<*, *>
 
 }
 
@@ -53,8 +61,12 @@ class RepeatableAnnotationProjection(
 }
 
 internal object EmptyAnnotationSet : AnnotationSet {
-    override fun all(): List<AnnotationProjection> = emptyList()
-    override fun find(type: Class<out Annotation>): AnnotationProjection? = null
-    override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> = emptyList()
-    override fun contains(simpleName: String): Boolean = false
+    override fun all(): List<AnnotationProjection> =
+        emptyList()
+    override fun find(type: Class<out Annotation>): AnnotationProjection? =
+        null
+    override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> =
+        emptyList()
+    override fun contains(simpleName: String): Boolean =
+        false
 }

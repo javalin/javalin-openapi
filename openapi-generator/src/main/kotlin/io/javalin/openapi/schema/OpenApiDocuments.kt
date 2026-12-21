@@ -1,11 +1,13 @@
 package io.javalin.openapi.schema
 
+import com.fasterxml.jackson.databind.JsonNode
 import io.javalin.openapi.OpenApiLoader
 import io.javalin.openapi.experimental.processor.shared.createObjectNode
 import io.javalin.openapi.experimental.processor.shared.jsonMapper
 
 class OpenApiDocuments {
 
+    internal val versionNames = mutableMapOf<String, String>()
     internal val versions = linkedMapOf<String, OpenApiSchemaBuilder>()
     internal val operations = linkedSetOf<String>()
 
@@ -49,12 +51,18 @@ class OpenApiDocuments {
                     .mapValues { (_, json) -> OpenApiSchemaBuilder.fromJson(json) }
 
             val origin = directory("openapi-plugin/.index")
-            val metadata = when {
-                origin == null || origin != directory(METADATA) -> null
-                else -> classLoader.getResourceAsStream(METADATA)?.use { jsonMapper.readTree(it) }
-            }
             val operations = versions.values.flatMapTo(mutableSetOf()) { it.operations() }
-            metadata?.path("operations")?.mapTo(operations) { it.asText() }
+            val owners = classLoader.getResources("openapi-plugin/.index").asSequence()
+                .map { it.toExternalForm().substringBeforeLast('/') }
+                .toSet()
+            var metadata: JsonNode? = null
+            for (resource in classLoader.getResources(METADATA).asSequence()) {
+                val owner = resource.toExternalForm().substringBeforeLast('/')
+                if (owner !in owners) continue
+                val data = resource.openStream().use { jsonMapper.readTree(it) }
+                if (owner == origin) metadata = data
+                data.path("operations").mapTo(operations) { it.asText() }
+            }
 
             for ((version, builder) in versions) {
                 builder.declaredOperations = operations

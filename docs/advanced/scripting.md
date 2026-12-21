@@ -40,6 +40,10 @@ kapt {
         )
     }
 }
+
+tasks.matching { it.name == "kaptKotlin" }.configureEach {
+    inputs.file("src/main/compile/openapi.groovy")
+}
 ```
 
 ```groovy [Gradle (Groovy)]
@@ -50,6 +54,10 @@ kapt {
             "$projectDir/src/main/compile/openapi.groovy"
         )
     }
+}
+
+tasks.matching { it.name == 'kaptKotlin' }.configureEach {
+    inputs.file('src/main/compile/openapi.groovy')
 }
 ```
 
@@ -92,9 +100,7 @@ Control which properties are included in schemas:
 ```groovy
 configuration.propertyInSchemeFilter = {
     ctx, type, property ->
-        !property.simpleName
-            .toString()
-            .startsWith("internal")
+        property.simpleName.toString() !in ['internal', 'getInternal']
 }
 ```
 
@@ -162,9 +168,7 @@ class OpenApiConfiguration
 
         configuration.propertyInSchemeFilter = {
             ctx, type, property ->
-                !property.simpleName
-                    .toString()
-                    .startsWith("_")
+                property.simpleName.toString() !in ['internal', 'getInternal']
         }
 
         configuration.debug = false

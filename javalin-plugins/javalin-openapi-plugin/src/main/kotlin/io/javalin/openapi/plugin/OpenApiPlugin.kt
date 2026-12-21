@@ -23,15 +23,12 @@ open class OpenApiPlugin(
         )
     }
 
-    private fun createDocumentation(state: JavalinState): Lazy<Map<String, Result<String>>> =
+    private fun createDocumentation(state: JavalinState): Lazy<Map<String, Lazy<String>>> =
         lazy {
             val classLoader = pluginConfig.resourceClassLoader ?: OpenApiLoader::class.java.classLoader
             OpenApiDocuments.load(classLoader).mapValues { (version, builder) ->
-                try {
-                    val context = OpenApiHookContext(version = version, builder = builder, state = state)
-                    Result.success(render(context))
-                } catch (failure: Exception) {
-                    Result.failure(failure)
+                lazy {
+                    render(OpenApiHookContext(version = version, builder = builder.copy(), state = state))
                 }
             }
         }

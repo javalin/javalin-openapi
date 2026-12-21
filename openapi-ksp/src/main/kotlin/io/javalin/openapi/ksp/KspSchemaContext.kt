@@ -7,18 +7,20 @@ import io.javalin.introspection.AnnotationSet
 import io.javalin.introspection.PropertyProjection
 import io.javalin.introspection.ksp.KspTypeIntrospector
 import io.javalin.openapi.OpenApiByFields
-import io.javalin.openapi.experimental.IntrospectorSchemaContext
+import io.javalin.openapi.experimental.SchemaGenerationContext
 import io.javalin.openapi.experimental.OpenApiType
 
 internal class KspSchemaContext(
     resolver: Resolver,
     private val logger: KSPLogger,
-) : IntrospectorSchemaContext() {
+) : SchemaGenerationContext() {
 
-    override val introspector = KspTypeIntrospector(resolver)
+    public override val introspector = KspTypeIntrospector(resolver)
+
+    private class Source(val symbol: KSAnnotated, annotations: AnnotationSet) : AnnotationSet by annotations
 
     fun annotationsOf(annotated: KSAnnotated): AnnotationSet =
-        introspector.annotationsOf(annotated)
+        Source(annotated, introspector.annotationsOf(annotated))
 
     override fun propertiesOf(type: OpenApiType): List<PropertyProjection> {
         if (annotationsOf(type).find(OpenApiByFields::class.java)?.get("only")?.asBoolean() == true) {
@@ -32,8 +34,12 @@ internal class KspSchemaContext(
         return super.propertiesOf(type)
     }
 
-    override fun reportWarning(message: String) {
-        logger.warn(message)
+    override fun reportWarning(message: String, source: AnnotationSet?) {
+        logger.warn(message, (source as? Source)?.symbol)
+    }
+
+    override fun reportError(message: String, source: AnnotationSet?) {
+        logger.error(message, (source as? Source)?.symbol)
     }
 
 }

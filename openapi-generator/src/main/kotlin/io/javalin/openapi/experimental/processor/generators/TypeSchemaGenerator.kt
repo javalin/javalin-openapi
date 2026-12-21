@@ -212,6 +212,12 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
 
         scheme.addExtra(extra)
 
+        if (nullable && scheme.has($$"$anchor")) {
+            val alternatives = createArrayNode().add(scheme).add(createObjectNode().put("type", "null"))
+            val wrapper = createObjectNode().set<ObjectNode>("anyOf", alternatives)
+            return ResultScheme(json = wrapper, references = references)
+        }
+
         if (nullable) {
             val currentType = scheme.get("type")?.takeIf { it.isTextual }?.asText()
             val currentRef = scheme.get($$"$ref")?.asText()
@@ -317,7 +323,8 @@ internal fun SchemaGenerationContext.findAllProperties(type: OpenApiType, requir
             nullability == Nullability.NOT_NULL.name -> true
             nullability == Nullability.NULLABLE.name -> false
             property.annotations.contains("NotNull") -> true
-            redirect != null -> redirect.primitiveName != null
+            redirect?.primitiveName != null -> true
+            redirect != null && property.type.primitiveName != null -> false
             else -> property.nullable == false
         }
         val required = property.annotations.contains(OpenApiRequired::class.java) || (requireNonNulls && isNotNull)
@@ -345,7 +352,6 @@ internal fun SchemaGenerationContext.findAllProperties(type: OpenApiType, requir
     val customProperties =
         type
             .extra
-            .filterIsInstance<CustomProperty>()
             .filterNot { extra -> declaredProperties.any { it.name == extra.name } }
             .map { extraProperty ->
                 Property(
@@ -354,7 +360,7 @@ internal fun SchemaGenerationContext.findAllProperties(type: OpenApiType, requir
                     required = requireNonNulls,
                 )
             }
-    val properties = declaredProperties + customProperties
+    val properties = declaredProperties.distinctBy { it.name } + customProperties
 
     reportDebug("OpenApi | Resolved ${properties.size} properties for ${type.fullName}: ${properties.joinToString { it.name }}")
 

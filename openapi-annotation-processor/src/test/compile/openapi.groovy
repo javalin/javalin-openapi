@@ -29,6 +29,12 @@ class OpenApiConfiguration implements OpenApiAnnotationProcessorConfigurer {
         }
 
         configuration.insertEmbeddedTypeProcessor({ EmbeddedTypeProcessorContext context ->
+            if (context.type.fullName == 'java.lang.String[]') {
+                assert OpenApiTypeHandleKt.getSource(context.type).qualifiedName.toString() == 'java.lang.String'
+            }
+            if (context.type.fullName == 'int[]') {
+                assert OpenApiTypeHandleKt.getSource(context.type).qualifiedName.toString() == 'java.lang.Integer'
+            }
             if (context.type.simpleName == 'AtomicReference' && context.type.generics.size() == 1) {
                 context.parentContext.typeSchemaGenerator.addType(context.scheme, context.type.generics[0], context.inlineRefs, context.references, false)
                 return true

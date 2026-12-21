@@ -205,7 +205,7 @@ val schemas = loader.loadGeneratedSchemes()
 
 for (schema in schemas) {
     println(schema.name)
-    println(schema.contentAsString)
+    println(schema.getContentAsString())
 }
 ```
 

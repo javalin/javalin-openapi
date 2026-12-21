@@ -1,5 +1,6 @@
 package io.javalin.openapi.experimental
 
+import com.sun.source.util.TreePath
 import com.sun.source.util.Trees
 import io.javalin.introspection.AnnotationSet
 import io.javalin.introspection.InternalIntrospectionApi
@@ -14,6 +15,8 @@ import javax.lang.model.element.TypeElement
 import javax.lang.model.type.TypeKind
 import javax.lang.model.type.TypeMirror
 import javax.lang.model.util.Types
+import javax.tools.Diagnostic.Kind
+import javax.tools.Diagnostic.Kind.ERROR
 import javax.tools.Diagnostic.Kind.NOTE
 import javax.tools.Diagnostic.Kind.WARNING
 
@@ -22,7 +25,7 @@ class AnnotationProcessorContext(
     val configuration: OpenApiAnnotationProcessorConfiguration,
     val env: ProcessingEnvironment,
     val trees: Trees?,
-) : IntrospectorSchemaContext(configuration.simpleTypeMappings) {
+) : SchemaGenerationContext(configuration.simpleTypeMappings) {
 
     val types: Types = env.typeUtils
     var roundEnv: RoundEnvironment? = null
@@ -34,11 +37,28 @@ class AnnotationProcessorContext(
         elements = env.elementUtils,
     ) { roundEnv }
 
-    fun annotationsOf(element: Element): AnnotationSet =
-        introspector.annotationsOf(element)
+    internal val locations = mutableMapOf<Element, TreePath>()
 
-    override fun reportWarning(message: String) {
-        env.messager.printMessage(WARNING, message)
+    private class Source(val element: Element, annotations: AnnotationSet) : AnnotationSet by annotations
+
+    fun annotationsOf(element: Element): AnnotationSet =
+        Source(element, introspector.annotationsOf(element))
+
+    private fun report(kind: Kind, message: String, source: AnnotationSet?) {
+        val element = (source as? Source)?.element
+        val path = locations[element]
+        when {
+            path != null && trees != null -> trees.printMessage(kind, message, path.leaf, path.compilationUnit)
+            else -> env.messager.printMessage(kind, message, element)
+        }
+    }
+
+    override fun reportWarning(message: String, source: AnnotationSet?) {
+        report(WARNING, message, source)
+    }
+
+    override fun reportError(message: String, source: AnnotationSet?) {
+        report(ERROR, message, source)
     }
 
     override fun reportDebug(message: String) {

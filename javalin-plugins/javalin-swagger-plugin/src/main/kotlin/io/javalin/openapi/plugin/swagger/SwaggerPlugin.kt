@@ -106,6 +106,7 @@ open class SwaggerPlugin @JvmOverloads constructor(
     override fun repeatable(): Boolean = true
 
     override fun onStart(state: JavalinState) {
+        val webJarPath = "/" + pluginConfig.webJarPath.trim('/')
         val openApiLoader = OpenApiLoader(pluginConfig.resourceClassLoader ?: OpenApiLoader::class.java.classLoader)
         val versions = openApiLoader.loadVersions()
             .ifEmpty { setOf("default") }
@@ -118,6 +119,7 @@ open class SwaggerPlugin @JvmOverloads constructor(
                 SwaggerVersionMapping.Custom(name = name, url = url)
             },
             swaggerVersion = pluginConfig.version,
+            webJarPath = webJarPath,
             validatorUrl = pluginConfig.validatorUrl,
             withCredentials = pluginConfig.withCredentials,
             routingPath = state.router.contextPath,
@@ -141,17 +143,17 @@ open class SwaggerPlugin @JvmOverloads constructor(
 
             /** Register webjar handler if and only if there isn't already a [SwaggerWebJarHandler] at configured route */
             state.internalRouter
-                .findHttpHandlerEntries(GET, "${pluginConfig.webJarPath}/*")
+                .findHttpHandlerEntries(GET, "$webJarPath/*")
                 .takeIf { routes -> routes.none { it.endpoint is SwaggerEndpoint } }
                 ?.run {
                     val swaggerWebJarHandler = SwaggerWebJarHandler(
-                        swaggerWebJarPath = pluginConfig.webJarPath,
+                        swaggerWebJarPath = webJarPath,
                         classLoader = pluginConfig.resourceClassLoader ?: SwaggerWebJarHandler::class.java.classLoader
                     )
                     router.addEndpoint(
                         SwaggerEndpoint(
                             method = GET,
-                            path = "${pluginConfig.webJarPath}/*",
+                            path = "$webJarPath/*",
                             roles = pluginConfig.roles.toSet(),
                             handler = swaggerWebJarHandler
                         )

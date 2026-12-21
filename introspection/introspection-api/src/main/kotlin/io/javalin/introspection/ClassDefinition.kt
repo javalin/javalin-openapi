@@ -8,6 +8,8 @@ abstract class ClassDefinition(
     val primitiveName: String? = null,
 ) {
 
+    open val nullable: Boolean? = null
+
     @InternalIntrospectionApi
     abstract val source: Any
 
@@ -31,6 +33,7 @@ abstract class ClassDefinition(
 
 class ArrayDefinition(
     item: ClassDefinition,
+    override val nullable: Boolean? = null,
     @property:InternalIntrospectionApi
     override val source: Any,
     fullName: String = "${item.primitiveName ?: item.fullName}[]",

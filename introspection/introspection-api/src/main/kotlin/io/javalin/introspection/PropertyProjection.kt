@@ -19,9 +19,11 @@ enum class Accessor { FIELD, GETTER, RECORD_COMPONENT }
 
 enum class MemberVisibility { PUBLIC, PROTECTED, PACKAGE_PRIVATE, PRIVATE }
 
+const val FLUENT_ACCESSOR_ANNOTATION = "io.javalin.openapi.OpenApiName"
+
 fun isGetterName(name: String): Boolean =
-    (name.startsWith("get") && name.length > 3 && name[3].isUpperCase()) ||
-        (name.startsWith("is") && name.length > 2 && name[2].isUpperCase())
+    (name.startsWith("get") && name.length > 3 && !name[3].isLowerCase()) ||
+        (name.startsWith("is") && name.length > 2 && !name[2].isLowerCase())
 
 fun propertyName(getterName: String): String =
     when {

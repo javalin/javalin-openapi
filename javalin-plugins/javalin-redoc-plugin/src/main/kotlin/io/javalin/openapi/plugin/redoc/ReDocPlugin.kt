@@ -81,10 +81,12 @@ open class ReDocPlugin @JvmOverloads constructor(
     override fun repeatable(): Boolean = true
 
     override fun onStart(state: JavalinState) {
+        val webJarPath = "/" + pluginConfig.webJarPath.trim('/')
         val reDocHandler = ReDocHandler(
             title = pluginConfig.title,
             documentationPath = pluginConfig.documentationPath,
             version = pluginConfig.version,
+            webJarPath = webJarPath,
             routingPath = state.router.contextPath,
             basePath = pluginConfig.basePath
         )
@@ -101,17 +103,17 @@ open class ReDocPlugin @JvmOverloads constructor(
 
             /** Register webjar handler if and only if there isn't already a [ReDocWebJarHandler] at configured route */
             state.internalRouter
-                .findHttpHandlerEntries(GET, "${pluginConfig.webJarPath}/*")
+                .findHttpHandlerEntries(GET, "$webJarPath/*")
                 .takeIf { routes -> routes.none { it.endpoint is ReDocEndpoint } }
                 ?.run {
                     val webJarHandler = ReDocWebJarHandler(
-                        redocWebJarPath = pluginConfig.webJarPath,
+                        redocWebJarPath = webJarPath,
                         classLoader = pluginConfig.resourceClassLoader ?: ReDocWebJarHandler::class.java.classLoader
                     )
                     router.addEndpoint(
                         ReDocEndpoint(
                             method = GET,
-                            path = "${pluginConfig.webJarPath}/*",
+                            path = "$webJarPath/*",
                             roles = pluginConfig.roles.toSet(),
                             handler = webJarHandler
                         )

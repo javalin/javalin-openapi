@@ -40,7 +40,7 @@ fun splitCamelCase(name: String): List<String> {
     val words = mutableListOf<String>()
     val current = StringBuilder()
     for ((i, char) in name.withIndex()) {
-        if (char.isUpperCase() && current.isNotEmpty()) {
+        if (char.isUpperCase() && current.isNotEmpty() && current.last() != '-') {
             val nextIsLower = i + 1 < name.length && name[i + 1].isLowerCase()
             if (!current.last().isUpperCase() || nextIsLower) {
                 words.add(current.toString())
@@ -59,7 +59,7 @@ fun translatePropertyName(strategy: OpenApiNamingStrategy, name: String): String
     when (strategy) {
         OpenApiNamingStrategy.DEFAULT -> name
         OpenApiNamingStrategy.SNAKE_CASE -> splitCamelCase(name).joinToString("_") { it.lowercase() }
-        OpenApiNamingStrategy.KEBAB_CASE -> splitCamelCase(name).joinToString("-") { it.lowercase() }
+        OpenApiNamingStrategy.KEBAB_CASE -> splitCamelCase(name.replace('_', '-')).joinToString("-") { it.lowercase() }
     }
 
 fun ObjectNode.addExtra(extra: Map<String, Any?>): ObjectNode {

@@ -368,10 +368,14 @@ class OpenApiLoader @JvmOverloads constructor(
     private val classLoader: ClassLoader = OpenApiLoader::class.java.classLoader
 ) {
 
-    fun loadOpenApiSchemes(): Map<String, String> =
-        loadVersions()
-            .ifEmpty { setOf("default") }
-            .associateWith { loadVersion(it) ?: "{}" }
+    fun loadOpenApiSchemes(): Map<String, String> {
+        val versions = loadVersions()
+        return when {
+            versions.isNotEmpty() -> versions.associateWith { readVersion(it) ?: "{}" }
+            classLoader.getResource("openapi-plugin/.index") != null -> mapOf("default" to "{}")
+            else -> mapOf("default" to (readVersion("default") ?: "{}"))
+        }
+    }
 
     fun loadVersions(): Set<String> =
         classLoader.getResourceAsStream("openapi-plugin/.index")?.bufferedReader()?.useLines { lines ->
@@ -383,6 +387,12 @@ class OpenApiLoader @JvmOverloads constructor(
         }.orEmpty()
 
     fun loadVersion(version: String): String? =
+        when {
+            classLoader.getResource("openapi-plugin/.index") != null && version !in loadVersions() -> null
+            else -> readVersion(version)
+        }
+
+    private fun readVersion(version: String): String? =
         classLoader.getResource("openapi-plugin/openapi-$version.json")?.readText()
 
 }

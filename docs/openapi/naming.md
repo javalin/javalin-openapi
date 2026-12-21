@@ -32,7 +32,7 @@ class UserProfile {
 class UserProfile {
     val firstName: String = ""  // -> "first_name" (from strategy)
 
-    @OpenApiName("ID")
+    @get:OpenApiName("ID")
     val id: String = ""         // -> "ID" (explicit override)
 }
 ```

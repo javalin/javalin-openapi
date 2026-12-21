@@ -34,6 +34,7 @@ internal class NamingStrategyTest : OpenApiAnnotationProcessorSpecification() {
         assertThat(translatePropertyName(OpenApiNamingStrategy.DEFAULT, "firstName")).isEqualTo("firstName")
         assertThat(translatePropertyName(OpenApiNamingStrategy.SNAKE_CASE, "firstName")).isEqualTo("first_name")
         assertThat(translatePropertyName(OpenApiNamingStrategy.SNAKE_CASE, "homeAddress")).isEqualTo("home_address")
+        assertThat(translatePropertyName(OpenApiNamingStrategy.KEBAB_CASE, "NOT_FOUND")).isEqualTo("not-found")
         assertThat(translatePropertyName(OpenApiNamingStrategy.KEBAB_CASE, "firstName")).isEqualTo("first-name")
         assertThat(translatePropertyName(OpenApiNamingStrategy.KEBAB_CASE, "homeAddress")).isEqualTo("home-address")
         assertThat(translatePropertyName(OpenApiNamingStrategy.SNAKE_CASE, "simple")).isEqualTo("simple")

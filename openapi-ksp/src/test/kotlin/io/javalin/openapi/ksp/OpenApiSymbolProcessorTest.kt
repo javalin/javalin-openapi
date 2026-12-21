@@ -23,7 +23,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `writes a json-scheme resource for a JsonSchema type via the shared generator`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "Widget.kt",
                 """
@@ -34,7 +34,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val doc = compilation.generatedJson("app.Widget")
         assertThat(doc.path("type").asText()).isEqualTo("object")
@@ -45,7 +44,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `writes an openapi document for an OpenApi route via the shared generator`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "Routes.kt",
                 """
@@ -69,7 +68,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val doc = compilation.generatedJson("openapi-default.json")
         assertThat(doc.path("openapi").asText()).isEqualTo("3.1.0")
@@ -90,7 +88,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `writes every repeated OpenApi route on the same declaration`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "RepeatedRoutes.kt",
                 """
@@ -106,7 +104,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val paths = compilation.generatedJson("openapi-default.json").path("paths")
         assertThat(paths.path("/first").path("get").isMissingNode).isFalse()
@@ -115,7 +112,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `auto-discovers discriminator subtypes via DiscriminatorMappingName`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "Shapes.kt",
                 """
@@ -152,7 +149,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val shape = compilation.generatedJson("openapi-default.json").path("components").path("schemas").path("Shape")
 
@@ -179,7 +175,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `uses source names for JsonSchema resources when OpenApiName overrides the schema name`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "Renamed.kt",
                 """
@@ -193,7 +189,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         assertThat(compilation.generatedJson("app.Original").path("properties").has("value")).isTrue()
         assertThat(compilation.generatedFile("index").readText()).isEqualTo("app.Original")
@@ -201,7 +196,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `keeps primitive redirects required`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "Redirect.kt",
                 """
@@ -227,7 +222,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val redirect = compilation.generatedJson("openapi-default.json").path("components").path("schemas").path("Redirect")
         assertThat(redirect.path("properties").path("createdAt").path("type").asText()).isEqualTo("integer")
@@ -236,7 +230,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `does not leak inlined sub-schemas from the JsonSchema pass into OpenApi refs`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "Shared.kt",
                 """
@@ -266,7 +260,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val schemas = compilation.generatedJson("openapi-default.json").path("components").path("schemas")
         val addressProperty = schemas.path("Account").path("properties").path("address")
@@ -278,7 +271,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `fails loudly for OpenApiByFields only true`() {
-        val (_, result) = compileWithKsp(
+        val (_, result) = compileRaw(
             SourceFile.kotlin(
                 "FieldsOnly.kt",
                 """
@@ -299,7 +292,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `honors getter-site OpenApiIgnore annotations`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "GetterIgnored.kt",
                 """
@@ -312,7 +305,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val properties = compilation.generatedJson("app.GetterIgnored").path("properties")
         assertThat(properties.has("kept")).isTrue()
@@ -321,7 +313,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `does not publish private Kotlin vals as schema properties`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "PrivateDto.kt",
                 """
@@ -333,7 +325,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val properties = compilation.generatedJson("app.PrivateDto").path("properties")
         assertThat(properties.has("visible")).isTrue()
@@ -342,7 +333,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `maps ByteArray to binary string schema`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "BytesDto.kt",
                 """
@@ -354,7 +345,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val payload = compilation.generatedJson("app.BytesDto").path("properties").path("payload")
         assertThat(payload.path("type").asText()).isEqualTo("string")
@@ -363,7 +353,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `deduplicates custom annotation extras across KSP property and getter sources`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "DuplicateCustomAnnotationDto.kt",
                 """
@@ -384,7 +374,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val value = compilation.generatedJson("app.DuplicateCustomAnnotationDto")
             .path("properties")
@@ -395,7 +384,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `inherits custom schema annotations from Kotlin superclasses`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "InheritedExtra.kt",
                 """
@@ -417,7 +406,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val child = compilation.generatedJson("app.Child")
         assertThat(child.path("inherited").asText()).isEqualTo("yes")
@@ -425,27 +413,34 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `includes routes and schemas from later rounds in the documents and indexes`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "InitialRoutes.kt",
                 """
                 package app
-                import io.javalin.openapi.HttpMethod
-                import io.javalin.openapi.JsonSchema
-                import io.javalin.openapi.OpenApi
+                import io.javalin.openapi.*
 
                 @JsonSchema
-                class InitialRoutes {
-                    @OpenApi(path = "/initial", methods = [HttpMethod.GET])
+                class InitialRoutes(val next: GeneratedRoutes, val shape: Shape) {
+                    @OpenApi(
+                        path = "/initial",
+                        responses = [OpenApiResponse(status = "200", content = [OpenApiContent(from = GeneratedRoutes::class)])]
+                    )
                     fun initial() {}
                 }
+
+                @OneOf
+                interface Shape
                 """.trimIndent()
             ),
             providers = mutableListOf(OpenApiSymbolProcessorProvider(), LaterRoundRouteProcessorProvider())
         )
 
-        assertThat(result.exitCode).isEqualTo(KotlinCompilation.ExitCode.OK)
-        val paths = compilation.generatedJson("openapi-default.json").path("paths")
+        assertThat(compilation.generatedJson("app.InitialRoutes").at("/properties/shape/oneOf/0/properties/length/type").asText()).isEqualTo("integer")
+        assertThat(compilation.generatedJson("app.InitialRoutes").at("/properties/next/type").asText()).isEqualTo("object")
+        val document = compilation.generatedJson("openapi-default.json")
+        assertThat(document.at("/components/schemas/GeneratedRoutes/properties/id/type").asText()).isEqualTo("integer")
+        val paths = document.path("paths")
         assertThat(paths.fieldNames().asSequence().toList()).containsExactlyInAnyOrder("/initial", "/generated")
         assertThat(compilation.generatedJson("openapi-v2.json").path("paths").has("/generated")).isTrue()
         assertThat(compilation.generatedFile(".index").readLines()).containsExactly("openapi-default.json", "openapi-v2.json")
@@ -455,7 +450,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `honors JsonSchema requireNonNulls false`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "OptionalSchema.kt",
                 """
@@ -467,7 +462,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val document = compilation.generatedJson("app.OptionalSchema")
         assertThat(document.path("\$schema").asText()).isEqualTo("https://json-schema.org/draft/2020-12/schema")
@@ -478,7 +472,7 @@ class OpenApiSymbolProcessorTest {
 
     @Test
     fun `honors JsonSchema generateResource false`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "DisabledSchema.kt",
                 """
@@ -487,18 +481,20 @@ class OpenApiSymbolProcessorTest {
 
                 @JsonSchema(generateResource = false)
                 class DisabledSchema(val ignored: String)
+
+                @JsonSchema(generateResource = false)
+                class DisabledCollection : ArrayList<String>()
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val generatedNames = compilation.kspSourcesDir.walkTopDown().map { it.name }.toList()
-        assertThat(generatedNames).doesNotContain("app.DisabledSchema")
+        assertThat(generatedNames).doesNotContain("app.DisabledSchema", "app.DisabledCollection")
     }
 
     @Test
     fun `inlines nested types in standalone JsonSchema resources`() {
-        val (compilation, result) = compileWithKsp(
+        val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "NestedSchema.kt",
                 """
@@ -512,7 +508,6 @@ class OpenApiSymbolProcessorTest {
                 """.trimIndent()
             )
         )
-        check(result.exitCode == KotlinCompilation.ExitCode.OK) { "KSP compilation failed: ${result.messages}" }
 
         val child = compilation.generatedJson("app.NestedSchema").path("properties").path("child")
         assertThat(child.path("type").asText()).isEqualTo("object")
@@ -520,7 +515,54 @@ class OpenApiSymbolProcessorTest {
         assertThat(child.path("required").map { it.asText() }).containsExactly("value")
     }
 
+    @Test
+    fun `nullable arguments keep their own components and container item types`() {
+        val compilation = compileWithKsp(
+            SourceFile.kotlin(
+                "Boxes.kt",
+                """
+                package app
+                import io.javalin.openapi.*
+
+                typealias ByName<T> = Map<String, T>
+                class Box<T>(val item: T)
+                class Dual<A,B>(val second: B)
+                class Items(
+                    val strict: Box<String>,
+                    val optional: Box<String?>,
+                    val named: ByName<Int>,
+                    val texts: List<String?>,
+                    val lookup: Map<String, Int?>,
+                    val partial: Dual<*, String>,
+                    @get:OpenApiPropertyType(String::class) val redirected: String,
+                )
+                @OpenApi(path="/items", responses=[OpenApiResponse("200", content=[OpenApiContent(Items::class)])])
+                class Route
+                """.trimIndent()
+            )
+        )
+        val schemas = compilation.generatedJson("openapi-default.json").at("/components/schemas")
+        val properties = schemas.at("/Items/properties")
+        assertThat(schemas.at("/Box_String/properties/item/type").asText()).isEqualTo("string")
+        assertThat(schemas.at("/Box_Nullable_String/properties/item/type").map { it.asText() }).contains("null")
+        assertThat(properties.at("/named/additionalProperties/type").asText()).isEqualTo("integer")
+        assertThat(properties.at("/texts/items/type").map { it.asText() }).contains("null")
+        assertThat(properties.at("/lookup/additionalProperties/type").map { it.asText() }).contains("null")
+        val partial = properties.path("partial").path($$"$ref").asText().substringAfterLast("/")
+        assertThat(schemas.path(partial).at("/properties/second/type").asText()).isEqualTo("string")
+        assertThat(schemas.at("/Items/required").map { it.asText() }).contains("redirected")
+    }
+
     private fun compileWithKsp(
+        vararg sources: SourceFile,
+        providers: List<SymbolProcessorProvider> = listOf(OpenApiSymbolProcessorProvider()),
+    ): KotlinCompilation {
+        val (compilation, result) = compileRaw(*sources, providers = providers)
+        check(result.exitCode == KotlinCompilation.ExitCode.OK) { result.messages }
+        return compilation
+    }
+
+    private fun compileRaw(
         vararg sources: SourceFile,
         providers: List<SymbolProcessorProvider> = listOf(OpenApiSymbolProcessorProvider()),
     ): Pair<KotlinCompilation, CompilationResult> {
@@ -560,15 +602,16 @@ private class LaterRoundRouteProcessor(private val codeGenerator: CodeGenerator)
                         """
                         package app
 
-                        import io.javalin.openapi.HttpMethod
-                        import io.javalin.openapi.JsonSchema
-                        import io.javalin.openapi.OpenApi
+                        import io.javalin.openapi.*
 
                         @JsonSchema
-                        class GeneratedRoutes {
+                        class GeneratedRoutes(val id: Int) {
                             @OpenApi(path = "/generated", methods = [HttpMethod.GET], versions = ["default", "v2"])
                             fun generated() {}
                         }
+
+                        @DiscriminatorMappingName("square")
+                        class Square(val length: Int) : Shape
                         """.trimIndent().toByteArray()
                     )
                 }

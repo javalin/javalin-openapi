@@ -101,6 +101,30 @@ class DynamicOpenApiHookTest {
     }
 
     @Test
+    fun `custom asset mounts serve the scripts linked by both documentation pages`() {
+        val app = Javalin.start { config ->
+            config.jetty.port = 0
+            config.registerPlugin(SwaggerPlugin { it.withWebJarPath("/assets/swagger/") })
+            config.registerPlugin(ReDocPlugin { it.withWebJarPath("/assets/redoc") })
+        }
+
+        try {
+            val url = "http://localhost:${app.port()}"
+            for (page in listOf("swagger", "redoc")) {
+                val html = Unirest.get("$url/$page").asString().body
+                val scripts = Regex("<script src=\"([^\"]+)\"").findAll(html).map { it.groupValues[1] }.toList()
+                assertThat(scripts).isNotEmpty()
+                for (script in scripts) {
+                    assertThat(script).startsWith("/assets/$page/")
+                    assertThat(Unirest.get(url + script).asString().status).isEqualTo(200)
+                }
+            }
+        } finally {
+            app.stop()
+        }
+    }
+
+    @Test
     fun `includes default ignored routes when configured`() {
         val app = Javalin.start { config ->
             config.jetty.port = 0

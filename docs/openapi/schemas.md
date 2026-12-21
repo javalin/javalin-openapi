@@ -63,10 +63,12 @@ The annotation processor automatically generates OpenAPI component schemas from 
 
 ## Property Resolution
 
-By default, properties are resolved from getter methods following JavaBean conventions. The `get` / `is` prefix is stripped:
+By default, properties are resolved from getter methods following JavaBean conventions. For Java getters:
 
 - `getName()` -> `name`
 - `isActive()` -> `active`
+
+A Kotlin Boolean property named `isActive` keeps its name.
 
 ### Java Records
 
@@ -104,7 +106,7 @@ fun getInternalId(): String = ...
 Force a property to appear in the `required` array:
 
 ```kotlin
-@OpenApiRequired
+@get:OpenApiRequired
 val name: String = ""
 ```
 
@@ -113,7 +115,7 @@ val name: String = ""
 Override the property name in the schema:
 
 ```kotlin
-@OpenApiName("user_name")
+@get:OpenApiName("user_name")
 val name: String = ""
 ```
 
@@ -122,7 +124,7 @@ val name: String = ""
 Add a description to a property or class:
 
 ```kotlin
-@OpenApiDescription("The user's display name")
+@get:OpenApiDescription("The user's display name")
 val name: String = ""
 ```
 
@@ -131,7 +133,7 @@ val name: String = ""
 Override the schema type for a property:
 
 ```kotlin
-@OpenApiPropertyType(definedBy = String::class)
+@get:OpenApiPropertyType(definedBy = String::class)
 val id: ObjectId = ObjectId()
 ```
 
@@ -140,7 +142,7 @@ val id: ObjectId = ObjectId()
 Mark a property as nullable. In OAS 3.1.0, nullable types use a type array instead of `"nullable": true`:
 
 ```kotlin
-@OpenApiNullable
+@get:OpenApiNullable
 val middleName: String? = null
 ```
 

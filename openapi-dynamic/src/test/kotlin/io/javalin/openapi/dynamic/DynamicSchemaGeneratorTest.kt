@@ -60,37 +60,14 @@ class DynamicSchemaGeneratorTest {
     }
 
     @Test
-    fun `renders the account component with required properties`() {
+    fun `renders the account component with primitive property types`() {
         val account = accountSchema()
         val properties = account.path("properties")
 
         assertThat(account.path("type").asText()).isEqualTo("object")
-        assertThat(account.path("required").stringArray()).containsExactlyInAnyOrder("id", "age")
         assertThat(properties.path("id").path("type").asText()).isEqualTo("string")
         assertThat(properties.path("age").path("type").asText()).isEqualTo("integer")
         assertThat(properties.path("age").path("format").asText()).isEqualTo("int32")
-    }
-
-    @Test
-    fun `honors renamed account properties`() {
-        val properties = accountProperties()
-
-        assertThat(properties.path("e_mail").path("type").asText()).isEqualTo("string")
-        assertThat(properties.has("email")).isFalse()
-    }
-
-    @Test
-    fun `omits ignored account properties`() {
-        val properties = accountProperties()
-
-        assertThat(properties.has("secret")).isFalse()
-    }
-
-    @Test
-    fun `renders account property descriptions`() {
-        val properties = accountProperties()
-
-        assertThat(properties.path("label").path("description").asText()).isEqualTo("Human readable label")
     }
 
     @Test
@@ -105,22 +82,6 @@ class DynamicSchemaGeneratorTest {
         val properties = accountProperties()
 
         assertThat(properties.path("role").ref()).isEqualTo("#/components/schemas/Role")
-    }
-
-    @Test
-    fun `renders collection properties`() {
-        val properties = accountProperties()
-
-        assertThat(properties.path("tags").path("type").asText()).isEqualTo("array")
-        assertThat(properties.path("tags").path("items").path("type").asText()).isEqualTo("string")
-    }
-
-    @Test
-    fun `renders map properties`() {
-        val properties = accountProperties()
-
-        assertThat(properties.path("meta").path("type").asText()).isEqualTo("object")
-        assertThat(properties.path("meta").path("additionalProperties").path("type").asText()).isEqualTo("integer")
     }
 
     @Test

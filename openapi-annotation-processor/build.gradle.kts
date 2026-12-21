@@ -1,5 +1,3 @@
-import org.jetbrains.kotlin.gradle.tasks.KaptGenerateStubs
-
 description = "Javalin OpenAPI Annotation Processor | Generates OpenApi specification from @OpenApi annotations"
 
 plugins {
@@ -44,8 +42,6 @@ kapt {
     }
 }
 
-tasks.withType<KaptGenerateStubs> {
-    dependsOn(
-        ":openapi-annotation-processor:clean",
-    )
+tasks.matching { it.name == "kaptTestKotlin" }.configureEach {
+    inputs.file("src/test/compile/openapi.groovy")
 }

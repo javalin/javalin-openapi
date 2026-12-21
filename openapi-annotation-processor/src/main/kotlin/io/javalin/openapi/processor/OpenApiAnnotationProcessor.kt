@@ -1,6 +1,7 @@
 package io.javalin.openapi.processor
 
 import io.javalin.openapi.experimental.ExperimentalCompileOpenApiConfiguration
+import io.javalin.openapi.DiscriminatorMappingName
 import io.javalin.openapi.JsonSchema
 import io.javalin.openapi.OpenApi
 import io.javalin.openapi.OpenApis
@@ -19,6 +20,7 @@ import javax.annotation.processing.AbstractProcessor
 import javax.annotation.processing.ProcessingEnvironment
 import javax.annotation.processing.RoundEnvironment
 import javax.lang.model.SourceVersion
+import javax.lang.model.element.Element
 import javax.lang.model.element.TypeElement
 import javax.tools.Diagnostic.Kind.NOTE
 
@@ -27,6 +29,7 @@ open class OpenApiAnnotationProcessor : AbstractProcessor() {
     internal lateinit var context: AnnotationProcessorContext
         private set
 
+    private val declarations = linkedMapOf<Class<out Annotation>, MutableSet<Element>>()
     private val documents = OpenApiDocuments()
     private val openApiGenerator by lazy { OpenApiGenerator(context = context, documents = documents) }
     private val jsonSchemaGenerator by lazy { JsonSchemaGenerator(context = context, documents = documents) }
@@ -48,24 +51,33 @@ open class OpenApiAnnotationProcessor : AbstractProcessor() {
     }
 
     override fun process(annotations: Set<TypeElement>, roundEnv: RoundEnvironment): Boolean {
-        if (roundEnv.processingOver()) {
-            openApiGenerator.finish()
+        if (!roundEnv.processingOver()) {
+            context.inDebug { it.printMessage(NOTE, "OpenApi | Debug mode enabled") }
+            for (type in listOf(OpenApi::class.java, OpenApis::class.java, JsonSchema::class.java, DiscriminatorMappingName::class.java)) {
+                val elements = roundEnv.getElementsAnnotatedWith(type)
+                declarations.getOrPut(type) { linkedSetOf() }.addAll(elements)
+                for (element in elements) {
+                    context.trees?.getPath(element)?.let { context.locations[element] = it }
+                }
+            }
             return false
         }
 
-        context.inDebug {
-            it.printMessage(NOTE, "OpenApi | Debug mode enabled")
+        val allRounds = object : RoundEnvironment by roundEnv {
+            override fun getElementsAnnotatedWith(type: Class<out Annotation>): Set<Element> =
+                declarations[type].orEmpty()
         }
-
-        context.roundEnv = roundEnv
+        context.roundEnv = allRounds
         try {
-            openApiGenerator.generate(roundEnv)
-            jsonSchemaGenerator.generate(roundEnv)
+            openApiGenerator.generate(allRounds)
+            jsonSchemaGenerator.generate(allRounds)
+            openApiGenerator.finish()
         } finally {
             context.roundEnv = null
+            declarations.clear()
+            context.locations.clear()
         }
-
-        return true
+        return false
     }
 
     override fun getSupportedOptions(): Set<String> =
@@ -75,12 +87,9 @@ open class OpenApiAnnotationProcessor : AbstractProcessor() {
             OPENAPI_GROOVY_SCRIPT_PATH,
         )
 
+    // javac otherwise skips the processor when the last annotated declaration is removed.
     override fun getSupportedAnnotationTypes(): Set<String> =
-        setOf(
-            OpenApi::class.qualifiedName!!,
-            OpenApis::class.qualifiedName!!,
-            JsonSchema::class.qualifiedName!!,
-        )
+        setOf("*")
 
     override fun getSupportedSourceVersion(): SourceVersion =
         SourceVersion.latestSupported()

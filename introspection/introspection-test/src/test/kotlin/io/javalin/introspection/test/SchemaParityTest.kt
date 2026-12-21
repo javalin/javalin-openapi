@@ -108,10 +108,34 @@ class SchemaParityTest {
         class ChildPage : Page<Child>(emptyList())
 
         @JsonSchema(requireNonNulls = false, generateResource = false)
-        class Tree<T>(val child: Tree<List<T>>)
+        class Tree<T>(val child: Tree<List<T>>, val children: List<Tree<List<T>>>)
 
         @JsonSchema
-        class Flag(val isActive: Boolean)
+        class Flag(val isActive: Boolean) {
+            val isReady: Boolean get() = isActive
+        }
+
+        typealias Label = String
+        typealias Labels = List<Label>
+        class Names : ArrayList<String>()
+        class Lookup : HashMap<String, Int>()
+
+        @JsonSchema(requireNonNulls = false)
+        class Adapted(
+            val _id: Label,
+            val labels: Labels,
+            val names: Names,
+            val lookup: Lookup,
+            val bytes: List<Byte>,
+            @get:JvmName("getTitle") val original: String,
+            @get:OneOf(String::class, Int::class) val code: Any,
+        ) {
+            val String.doubled: String get() = this + this
+        }
+
+        @JsonSchema(requireNonNulls = false)
+        class RecursiveRoot(@get:OpenApiNullable val tree: RecursiveNode)
+        class RecursiveNode(val children: List<RecursiveNode>)
 
         @JsonSchema
         class OptionalRole(
@@ -415,7 +439,7 @@ class SchemaParityTest {
         val kspDocument = jsonMapper.readTree(ksp.resources.resolve(resource))
         val context = ReflectionSchemaContext()
         val endpoint = context.introspect(ap.classLoader.loadClass("parity.Endpoint"))
-        val routes = context.annotationsOf(endpoint).findAll(OpenApi::class.java).map { it.values }
+        val routes = listOf(context.annotationsOf(endpoint))
         val runtimeDocument = jsonMapper.readTree(
             OpenApiSchemaGenerator(context = context, title = "", version = "").generateSchema(routes)
         )
@@ -450,7 +474,8 @@ class SchemaParityTest {
     @Test
     fun `a fixed deeper specialization is not expanding recursion`() {
         val next = schema("FixedPage").at("/properties/page/properties/next")
-        assertThat(next.at("/properties/value/items/type").asText()).isEqualTo("string")
+        assertThat(next.at("/anyOf/1/type").asText()).isEqualTo("null")
+        assertThat(next.at("/anyOf/0/properties/value/items/type").asText()).isEqualTo("string")
     }
 
     @Test
@@ -625,6 +650,7 @@ class SchemaParityTest {
         assertThat(path).startsWith("#/components/schemas/Tree")
         val child = doc.at(path.removePrefix("#")).at("/properties/child")
         assertThat(child.path($$"$ref").asText()).isEqualTo(path)
+        assertThat(doc.at(path.removePrefix("#")).at("/properties/children/items").path($$"$ref").asText()).isEqualTo(path)
     }
 
     @Test
@@ -641,11 +667,32 @@ class SchemaParityTest {
     }
 
     @Test
+    fun `aliases inherited containers and getter names match the wire shape`() {
+        val properties = schema("Adapted").path("properties")
+        assertThat(properties.at("/_id/type").asText()).isEqualTo("string")
+        assertThat(properties.at("/labels/items/type").asText()).isEqualTo("string")
+        assertThat(properties.path("names")).isEqualTo(properties.path("labels"))
+        assertThat(properties.at("/lookup/additionalProperties/type").asText()).isEqualTo("integer")
+        assertThat(properties.at("/bytes/type").asText()).isEqualTo("array")
+        assertThat(properties.has("title")).isTrue()
+        assertThat(properties.has("doubled")).isFalse()
+        assertThat(properties.at("/code/oneOf").map { it.path("type").asText() }).containsExactly("string", "integer")
+    }
+
+    @Test
+    fun `nullable recursive uses do not widen the anchored type`() {
+        val node = schema("RecursiveRoot").at("/properties/tree/anyOf/0")
+        assertThat(node.path("type").asText()).isEqualTo("object")
+        assertThat(node.path($$"$anchor").asText()).isNotBlank()
+        assertThat(node.at("/properties/children/items").path($$"$ref").asText()).isEqualTo("#" + node.path($$"$anchor").asText())
+    }
+
+    @Test
     fun `Kotlin boolean properties use the Jackson Kotlin wire name`() {
         val flag = ap.classLoader.loadClass("parity.Flag").getDeclaredConstructor(Boolean::class.java).newInstance(true)
         val serialized = jacksonObjectMapper().valueToTree<JsonNode>(flag)
-        assertThat(serialized.fieldNames().asSequence().toList()).containsExactly("isActive")
-        assertThat(schema("Flag").path("properties").fieldNames().asSequence().toList()).containsExactly("isActive")
+        assertThat(serialized.fieldNames().asSequence().toList()).containsExactlyInAnyOrder("isActive", "isReady")
+        assertThat(schema("Flag").path("properties").fieldNames().asSequence().toList()).containsExactlyInAnyOrder("isActive", "isReady")
     }
 
     @Test

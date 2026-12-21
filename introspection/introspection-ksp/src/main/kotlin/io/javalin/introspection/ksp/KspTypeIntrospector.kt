@@ -8,7 +8,10 @@ import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSDeclarationContainer
 import com.google.devtools.ksp.symbol.KSType
+import com.google.devtools.ksp.symbol.KSTypeAlias
+import com.google.devtools.ksp.symbol.KSTypeArgument
 import com.google.devtools.ksp.symbol.KSTypeParameter
 import com.google.devtools.ksp.symbol.Modifier
 import com.google.devtools.ksp.symbol.Nullability
@@ -20,6 +23,7 @@ import io.javalin.introspection.ArrayDefinition
 import io.javalin.introspection.ClassDefinition
 import io.javalin.introspection.CompileTimeIntrospector
 import io.javalin.introspection.EnumConstant
+import io.javalin.introspection.FLUENT_ACCESSOR_ANNOTATION
 import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.PropertyProjection
 import io.javalin.introspection.RepeatableAnnotationProjection
@@ -31,6 +35,8 @@ import io.javalin.introspection.isGetterName
 import io.javalin.introspection.propertyName
 import java.lang.annotation.Inherited
 import java.lang.annotation.Repeatable as JavaRepeatable
+
+class UnresolvedTypeException(val type: String) : RuntimeException(type)
 
 class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospector {
 
@@ -54,10 +60,33 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
     fun annotationsOf(annotated: KSAnnotated): AnnotationSet =
         KspAnnotations(annotated)
 
+    // getSymbolsWithAnnotation only sees new and deferred symbols. A generated subtype can also change earlier schemas.
+    fun symbolsAnnotatedWith(vararg types: Class<out Annotation>): Sequence<KSDeclaration> =
+        resolver
+            .getAllFiles()
+            .flatMap(::declarations)
+            .filter { symbol -> symbol.annotations.any { annotation -> types.any { annotation.named(it) } } }
+
+    private fun declarations(container: KSDeclarationContainer): Sequence<KSDeclaration> =
+        sequence {
+            for (declaration in container.declarations) {
+                yield(declaration)
+                if (declaration is KSClassDeclaration) yieldAll(declarations(declaration))
+            }
+        }
+
+    private fun KSAnnotation.named(type: Class<out Annotation>): Boolean {
+        val qualifiedName = qualifiedName()
+        return qualifiedName == type.name || qualifiedName == type.canonicalName
+    }
+
+    private fun KSAnnotation.qualifiedName(): String? =
+        annotationType.resolve().declaration.qualifiedName?.asString()
+
     @OptIn(InternalIntrospectionApi::class)
     override fun typesAnnotatedWith(annotationType: Class<out Annotation>, assignableTo: ClassDefinition?): List<ClassDefinition> {
         val target = assignableTo?.source as? KSType
-        return resolver.getSymbolsWithAnnotation(annotationType.name)
+        return symbolsAnnotatedWith(annotationType)
             .filterIsInstance<KSClassDeclaration>()
             .map { it.asStarProjectedType() }
             .filter { target == null || target.isAssignableFrom(it) }
@@ -66,7 +95,12 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
     }
 
     private fun resolve(type: KSType, visiting: Set<KSTypeParameter> = emptySet()): ClassDefinition {
+        if (type.isError) throw UnresolvedTypeException(type.toString())
         val declaration = type.declaration
+        if (declaration is KSTypeAlias) {
+            val expanded = substitute(declaration.type.resolve(), declaration.typeParameters, type.arguments)
+            return resolve(if (type.isMarkedNullable) expanded.makeNullable() else expanded, visiting)
+        }
         if (declaration is KSTypeParameter) {
             val bound = declaration.bounds.firstOrNull()?.resolve()
             return when {
@@ -75,8 +109,15 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
             }
         }
 
-        fun argument(index: Int): ClassDefinition {
-            val argument = type.arguments.getOrNull(index)?.type?.resolve() ?: resolver.builtIns.anyType
+        fun argument(index: Int, container: KSType? = null): ClassDefinition {
+            var current = type
+            while (container != null && current.declaration != container.declaration) {
+                val owner = current.declaration as? KSClassDeclaration ?: break
+                val parent = owner.superTypes.map { it.resolve() }
+                    .firstOrNull { container.isAssignableFrom(it.starProjection()) } ?: break
+                current = substitute(parent, owner.typeParameters, current.arguments)
+            }
+            val argument = current.arguments.getOrNull(index)?.type?.resolve() ?: resolver.builtIns.anyType
             return resolve(argument, visiting = visiting)
         }
 
@@ -87,27 +128,43 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
             mapType?.isAssignableFrom(projected) == true -> Definition(
                 type = type,
                 structureType = DICTIONARY,
-                generics = listOf(argument(0), argument(1)),
+                generics = listOf(argument(0, mapType), argument(1, mapType)),
             )
             collectionType?.isAssignableFrom(projected) == true -> ArrayDefinition(
-                item = argument(0),
+                item = argument(0, collectionType),
+                nullable = type.nullable(),
                 source = type,
                 fullName = canonicalName(declaration),
             )
             name == "kotlin.Array" -> {
                 val item = argument(0)
-                ArrayDefinition(item = item, source = type, fullName = "${item.fullName}[]")
+                ArrayDefinition(item = item, nullable = type.nullable(), source = type, fullName = "${item.fullName}[]")
             }
             primitiveItem != null && primitiveItem in primitives -> {
                 val item = requireNotNull(builtin(primitiveItem))
-                ArrayDefinition(item = resolve(item), source = type)
+                ArrayDefinition(item = resolve(item), nullable = type.nullable(), source = type)
             }
             else -> Definition(
                 type = type,
-                generics = type.arguments.indices.map(::argument),
+                generics = type.arguments.indices.map { argument(it) },
                 primitiveName = primitives[name],
             )
         }
+    }
+
+    private fun substitute(type: KSType, parameters: List<KSTypeParameter>, arguments: List<KSTypeArgument>): KSType {
+        if (parameters.isEmpty() || type.arguments.isEmpty()) return type
+        return type.replace(type.arguments.map { argument ->
+            val nested = argument.type?.resolve() ?: return@map argument
+            val replacement = arguments.getOrNull(parameters.indexOf(nested.declaration))
+            when {
+                replacement != null && !nested.isMarkedNullable -> replacement
+                else -> {
+                    val resolved = replacement?.type?.resolve()?.makeNullable() ?: substitute(nested, parameters, arguments)
+                    resolver.getTypeArgument(resolver.createKSTypeReferenceFromKSType(resolved), argument.variance)
+                }
+            }
+        })
     }
 
     private fun KSType.nullable(): Boolean? =
@@ -139,6 +196,8 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
         structureType = structureType,
         primitiveName = primitiveName,
     ) {
+
+        override val nullable: Boolean? = type.nullable()
 
         private val declaration: KSClassDeclaration?
             get() = type.declaration as? KSClassDeclaration
@@ -172,13 +231,14 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
         override fun getProperties(): List<PropertyProjection> {
             val declaration = declaration ?: return emptyList()
             val receiver = when {
-                type.arguments.any { it.type == null } -> null
+                type.arguments.all { it.type == null } && type.arguments.isNotEmpty() -> null
                 else -> type.makeNotNullable()
             }
 
             val properties =
                 declaration
                     .getAllProperties()
+                    .filter { it.extensionReceiver == null }
                     .filter { property -> property.getVisibility() !in setOf(KspVisibility.PRIVATE, KspVisibility.LOCAL) }
                     .map { property ->
                         val propertyType = when {
@@ -186,7 +246,10 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                             else -> property.type.resolve()
                         }
                         PropertyProjection(
-                            name = property.simpleName.asString(),
+                            name = property.getter?.annotations
+                                ?.firstOrNull { it.annotationType.resolve().declaration.qualifiedName?.asString() == "kotlin.jvm.JvmName" }
+                                ?.let { propertyName(it.arguments.first().value as String) }
+                                ?: property.simpleName.asString(),
                             type = resolve(propertyType),
                             accessor = Accessor.GETTER,
                             nullable = propertyType.nullable(),
@@ -211,7 +274,7 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                     .mapNotNull { function ->
                         val name = resolver.getJvmName(function) ?: function.simpleName.asString()
                         val annotations = KspAnnotations(function)
-                        if (!isGetterName(name) && !annotations.contains("OpenApiName")) {
+                        if (!isGetterName(name) && function.annotations.none { it.annotationType.resolve().declaration.qualifiedName?.asString() == FLUENT_ACCESSOR_ANNOTATION }) {
                             return@mapNotNull null
                         }
                         val returnType = when {
@@ -296,14 +359,6 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
             annotations()
                 .distinctBy { it.annotationType.resolve().declaration }
                 .map { KspAnnotationProjection(it) }
-
-        private fun KSAnnotation.named(type: Class<out Annotation>): Boolean {
-            val qualifiedName = qualifiedName()
-            return qualifiedName == type.name || qualifiedName == type.canonicalName
-        }
-
-        private fun KSAnnotation.qualifiedName(): String? =
-            annotationType.resolve().declaration.qualifiedName?.asString()
     }
 
     private inner class KspAnnotationProjection(private val annotation: KSAnnotation) : AnnotationProjection {

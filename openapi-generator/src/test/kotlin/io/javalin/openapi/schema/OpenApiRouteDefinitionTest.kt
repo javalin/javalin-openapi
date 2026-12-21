@@ -6,9 +6,10 @@ import io.javalin.introspection.ClassDefinition
 import io.javalin.introspection.EnumConstant
 import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.PropertyProjection
+import io.javalin.introspection.RepeatableAnnotationProjection
 import io.javalin.introspection.TypeIntrospector
 import io.javalin.openapi.NULL_CLASS
-import io.javalin.openapi.experimental.IntrospectorSchemaContext
+import io.javalin.openapi.experimental.SchemaGenerationContext
 import io.javalin.openapi.experimental.processor.shared.jsonMapper
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -32,33 +33,34 @@ internal class OpenApiRouteDefinitionTest {
     fun `schemas resolved content properties without an unused fallback type`() {
         val source = StubClassDefinition()
 
-        val json = OpenApiSchemaGenerator(context = TestSchemaContext(), title = "API", version = "1.0").generateSchema(
-            listOf(
+        val values = mapOf(
+            "path" to "/owners",
+            "methods" to listOf("GET"),
+            "operationId" to "getOwners",
+            "responses" to listOf(
                 mapOf(
-                    "path" to "/owners",
-                    "methods" to listOf("GET"),
-                    "operationId" to "getOwners",
-                    "responses" to listOf(
+                    "status" to "200",
+                    "content" to listOf(
                         mapOf(
-                            "status" to "200",
-                            "content" to listOf(
+                            "mimeType" to "application/json",
+                            "properties" to listOf(
                                 mapOf(
-                                    "mimeType" to "application/json",
-                                    "properties" to listOf(
-                                        mapOf(
-                                            "from" to source,
-                                            "name" to "owner",
-                                            "isArray" to false,
-                                        )
-                                    ),
+                                    "from" to source,
+                                    "name" to "owner",
+                                    "isArray" to false,
                                 )
                             ),
                         )
                     ),
                 )
-            )
+            ),
         )
-
+        val annotations = object : AnnotationSet by EmptyAnnotations {
+            override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> =
+                listOf(RepeatableAnnotationProjection("OpenApi", values))
+        }
+        val generator = OpenApiSchemaGenerator(context = TestSchemaContext(), title = "API", version = "1.0")
+        val json = generator.generateSchema(listOf(annotations))
         val document = jsonMapper.readTree(json)
         val ownerSchema = document
             .path("paths")
@@ -96,7 +98,7 @@ internal class OpenApiRouteDefinitionTest {
             EmptyAnnotations
     }
 
-    private class TestSchemaContext : IntrospectorSchemaContext() {
+    private class TestSchemaContext : SchemaGenerationContext() {
         override val introspector = TypeIntrospector { StubClassDefinition() }
     }
 

@@ -16,6 +16,7 @@ class DictionaryEmbeddedTypeProcessor : EmbeddedTypeProcessor {
         context.scheme.put("type", "object")
         val result = context.parentContext.typeSchemaGenerator.createEmbeddedTypeDescription(
             type = context.type.generics[1],
+            nullable = context.type.generics[1].nullable,
             inlineRefs = context.inlineRefs,
             requiresNonNulls = context.requiresNonNulls,
         )

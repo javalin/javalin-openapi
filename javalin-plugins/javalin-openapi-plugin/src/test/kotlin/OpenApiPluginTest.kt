@@ -17,6 +17,27 @@ class OpenApiPluginTest {
     private data class DefinitionConfigurationUser(val id: String)
 
     @Test
+    fun `failed renders retry and successful renders stay cached`() {
+        var attempts = 0
+        val app = Javalin.start { config ->
+            config.jetty.port = 0
+            config.registerPlugin(OpenApiPlugin {
+                it.withDefinitionProcessor { json ->
+                    check(++attempts > 1)
+                    json.toString()
+                }
+            })
+        }
+        try {
+            val statuses = List(3) { Unirest.get("http://localhost:${app.port()}/openapi").asString().status }
+            assertThat(statuses).containsExactly(500, 200, 200)
+            assertThat(attempts).isEqualTo(2)
+        } finally {
+            app.stop()
+        }
+    }
+
+    @Test
     fun `should support schema modifications in definition configuration`() {
         val app =
             Javalin.start { config ->

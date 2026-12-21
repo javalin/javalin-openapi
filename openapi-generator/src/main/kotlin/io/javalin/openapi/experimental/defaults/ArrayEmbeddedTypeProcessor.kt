@@ -14,7 +14,7 @@ class ArrayEmbeddedTypeProcessor : EmbeddedTypeProcessor {
         }
 
         val itemType = context.type.generics.single()
-        if (itemType.fullName == "java.lang.Byte") {
+        if (context.type.fullName.endsWith("[]") && itemType.fullName == "java.lang.Byte") {
             context.scheme.put("type", "string")
             context.scheme.put("format", "binary")
             return true
@@ -23,6 +23,7 @@ class ArrayEmbeddedTypeProcessor : EmbeddedTypeProcessor {
         context.scheme.put("type", "array")
         val result = context.parentContext.typeSchemaGenerator.createEmbeddedTypeDescription(
             type = itemType,
+            nullable = itemType.nullable,
             inlineRefs = context.inlineRefs,
             requiresNonNulls = context.requiresNonNulls,
         )

@@ -13,6 +13,20 @@ import org.junit.jupiter.api.Test
 
 internal class PropertySelectionTest : OpenApiAnnotationProcessorSpecification() {
 
+    @OpenApi(
+        path = "/envelope",
+        versions = ["raw_envelope"],
+        responses = [OpenApiResponse(status = "200", content = [OpenApiContent(from = Envelope::class)])]
+    )
+    @Test
+    fun should_preserve_fixed_members_of_raw_generic_types() = withOpenApi("raw_envelope") {
+        val envelope = "$.components.schemas.Envelope"
+        assertThatJson(it).inPath("$envelope.properties.addresses.items.\$ref").isEqualTo("#/components/schemas/Address")
+        assertThatJson(it).inPath("$envelope.properties.index.additionalProperties.\$ref").isEqualTo("#/components/schemas/Address")
+        assertThatJson(it).inPath("$envelope.properties.ids.items.type").isEqualTo("integer")
+        assertThatJson(it).inPath("$envelope.required").isArray.containsExactly("id")
+    }
+
     private class IgnoreEntity(
         val visible: String,
         @get:OpenApiIgnore val hidden: String,

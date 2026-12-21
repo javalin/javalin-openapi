@@ -7,12 +7,13 @@ import io.javalin.openapi.OpenApiPluginRouteHandler
 /**
  * Based on https://github.com/tipsy/javalin/blob/master/javalin-openapi/src/main/java/io/javalin/plugin/openapi/ui/ReDocRenderer.kt by @chsfleury
  */
-class ReDocHandler(
+class ReDocHandler @JvmOverloads constructor(
     private val title: String,
     private val documentationPath: String,
     private val version: String,
     private val routingPath: String,
     private val basePath: String?,
+    private val webJarPath: String = "/webjars/redoc",
 ) : Handler, OpenApiPluginRouteHandler {
 
     override fun handle(context: Context) {
@@ -23,7 +24,7 @@ class ReDocHandler(
 
     private fun createReDocUI(): String {
         val rootPath = (basePath ?: "") + routingPath
-        val publicBasePath = "$rootPath/webjars/redoc/$version".removedDoubledPathOperators()
+        val publicBasePath = "$rootPath/$webJarPath/$version".removedDoubledPathOperators()
         val publicDocumentationPath = (rootPath + documentationPath).removedDoubledPathOperators()
 
         return """

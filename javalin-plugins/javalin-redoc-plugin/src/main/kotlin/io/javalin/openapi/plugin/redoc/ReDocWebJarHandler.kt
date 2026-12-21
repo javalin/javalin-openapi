@@ -12,7 +12,7 @@ internal class ReDocWebJarHandler(
 ) : Handler, OpenApiPluginRouteHandler {
 
     override fun handle(context: Context) {
-        val resourceRootPath = "META-INF/resources$redocWebJarPath"
+        val resourceRootPath = "META-INF/resources/webjars/redoc"
         val requestedResource = context.path()
             .replaceFirst(context.contextPath(), "")
             .replaceFirst(redocWebJarPath, "")

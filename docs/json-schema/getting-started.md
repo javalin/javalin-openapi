@@ -35,7 +35,7 @@ At compile time, this produces a `/json-schemes/com.example.ServerConfig` resour
 }
 ```
 
-All nested types are inlined directly - there are no `$ref` references.
+Recursive types use local anchors and references. No external document is needed.
 
 ## Loading at Runtime
 
@@ -45,7 +45,7 @@ val schemas = loader.loadGeneratedSchemes()
 
 for (schema in schemas) {
     val name = schema.name                 // "com.example.ServerConfig"
-    val json = schema.contentAsString      // the JSON schema
+    val json = schema.getContentAsString()
 }
 ```
 

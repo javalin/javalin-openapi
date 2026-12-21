@@ -42,6 +42,7 @@ public final class JavalinTest implements Handler {
      */
     public static void main(String[] args) {
         Javalin.start(config -> {
+            config.routes.post(ROUTE, new JavalinTest());
             String deprecatedDocsPath = "/swagger-docs";
 
             config.registerPlugin(new OpenApiPlugin(openApiConfig ->

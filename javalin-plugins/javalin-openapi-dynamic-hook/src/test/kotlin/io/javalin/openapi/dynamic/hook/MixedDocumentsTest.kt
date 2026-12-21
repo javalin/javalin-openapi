@@ -18,6 +18,50 @@ import java.net.URLClassLoader
 class MixedDocumentsTest {
 
     @Test
+    fun `discovery follows the router and only emits supported operations`() {
+        val app = Javalin.start { config ->
+            config.jetty.port = 0
+            config.router.caseInsensitiveRoutes = true
+            config.router.treatMultipleSlashesAsSingleSlash = true
+            config.registerPlugin(OpenApiPlugin {
+                it.withHook(RegisteredRoutesHook { routes -> routes.withIgnoredPathPrefix("/assets") })
+            })
+            config.routes.get("/Internal/") {}
+            config.routes.get("//account") {}
+            config.routes.get("assets/file") {}
+            config.routes.query("/lookup") {}
+            config.routes.get("/items/{id}") {}
+            config.routes.post("/items/{number}") {}
+        }
+        try {
+            val result = Unirest.get("http://localhost:${app.port()}/openapi?v=v2").asString()
+            val paths = jsonMapper.readTree(result.body).path("paths")
+            assertThat(paths.fieldNames().asSequence().toList()).containsExactlyInAnyOrder("/files/{path}", "/items/{id}")
+            assertThat(paths.path("/items/{id}").at("/post/parameters/0/name").asText()).isEqualTo("id")
+        } finally {
+            app.stop()
+        }
+    }
+
+    @Test
+    fun `other current modules contribute exclusions but not component identities`(@TempDir resources: File) {
+        val folder = resources.resolve("openapi-plugin").apply { mkdirs() }
+        folder.resolve(".index").writeText("openapi-default.json")
+        folder.resolve("openapi-default.json").writeText("{}")
+        folder.resolve(".metadata").writeText("""{"operations":["get /private"]}""")
+        val current = CompiledRoutes::class.java.protectionDomain.codeSource.location
+        val other = resources.toURI().toURL()
+
+        for (urls in listOf(arrayOf(current, other), arrayOf(other, current))) {
+            URLClassLoader(urls, null).use { loader ->
+                val builder = OpenApiDocuments.load(loader).getValue("default")
+                assertThat(builder.wasDeclared("/private", "get")).isTrue()
+                assertThat(builder.wasDeclared("/internal", "get")).isTrue()
+            }
+        }
+    }
+
+    @Test
     fun `discovery respects ignored and versioned operations but adds new methods and routes`() {
         val app = Javalin.start { config ->
             config.jetty.port = 0
@@ -75,7 +119,7 @@ class MixedDocumentsTest {
     }
 
     @Test
-    fun `legacy documents do not borrow metadata from another classpath entry`(@TempDir resources: File) {
+    fun `legacy documents share operation exclusions but not foreign component identities`(@TempDir resources: File) {
         val folder = resources.resolve("openapi-plugin").apply { mkdirs() }
         folder.resolve(".index").writeText("openapi-v1.json\nopenapi-v2.json")
         folder.resolve("openapi-v1.json").writeText(
@@ -88,7 +132,7 @@ class MixedDocumentsTest {
 
         URLClassLoader(arrayOf(legacy, current), null).use { loader ->
             val v2 = OpenApiDocuments.load(loader).getValue("v2")
-            assertThat(v2.wasDeclared("/internal", "get")).isFalse()
+            assertThat(v2.wasDeclared("/internal", "get")).isTrue()
             assertThat(v2.wasDeclared("/legacy", "get")).isTrue()
         }
         URLClassLoader(arrayOf(current, legacy), null).use { loader ->

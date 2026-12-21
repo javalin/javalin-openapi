@@ -29,7 +29,7 @@ sealed class SwaggerVersionMapping(val name: String) {
 /**
  * Based on https://github.com/tipsy/javalin/blob/master/javalin-openapi/src/main/java/io/javalin/plugin/openapi/ui/SwaggerRenderer.kt by @chsfleury
  */
-class SwaggerHandler(
+class SwaggerHandler @JvmOverloads constructor(
     private val title: String,
     private val documentationPath: String,
     private val versions: List<SwaggerVersionMapping>,
@@ -42,6 +42,7 @@ class SwaggerHandler(
     private val operationsSorter: String,
     private val customStylesheetFiles: List<Pair<String, String>>,
     private val customJavaScriptFiles: List<Pair<String, String>>,
+    private val webJarPath: String = "/webjars/swagger-ui",
 ) : Handler, OpenApiPluginRouteHandler {
 
     private val swaggerUiHtml = createSwaggerUiHtml()
@@ -55,7 +56,7 @@ class SwaggerHandler(
 
     private fun createSwaggerUiHtml(): String {
         val rootPath = (basePath ?: "") + routingPath
-        val publicSwaggerAssetsPath = "$rootPath/webjars/swagger-ui/$swaggerVersion".removedDoubledPathOperators()
+        val publicSwaggerAssetsPath = "$rootPath/$webJarPath/$swaggerVersion".removedDoubledPathOperators()
         val publicDocumentationPath = (rootPath + documentationPath).removedDoubledPathOperators()
 
         val allDocumentations =

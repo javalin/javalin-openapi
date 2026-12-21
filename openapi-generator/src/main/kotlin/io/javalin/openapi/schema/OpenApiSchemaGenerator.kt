@@ -1,6 +1,8 @@
 package io.javalin.openapi.schema
 
+import io.javalin.introspection.AnnotationSet
 import io.javalin.introspection.ClassDefinition
+import io.javalin.openapi.OpenApi
 import io.javalin.openapi.NULL_STRING
 import io.javalin.openapi.OpenApiStatus
 import io.javalin.openapi.OpenApiOperation.AUTO_GENERATE
@@ -17,27 +19,42 @@ class OpenApiSchemaGenerator(
     private val defaultStatusDescription: (String) -> String? = { OpenApiStatus.reasonPhrase(it) },
 ) {
 
-    fun generateSchema(routes: List<Map<String, Any?>>): String =
+    private fun decode(routes: List<AnnotationSet>): List<OpenApiRouteDefinition> =
+        routes.flatMap { annotations ->
+            annotations.findAll(OpenApi::class.java).map { annotation ->
+                OpenApiRouteDefinition.from(annotation.values).also { it.source = annotations }
+            }
+        }
+
+    fun generateSchema(routes: List<AnnotationSet>): String =
         newDocument()
-            .apply { addRoutes(routes.map(OpenApiRouteDefinition::from)) }
+            .apply { addRoutes(decode(routes)) }
             .toJson()
 
     fun generateVersionedSchemas(
-        routes: List<Map<String, Any?>>,
+        routes: List<AnnotationSet>,
         documents: OpenApiDocuments,
     ) {
         val byVersion = linkedMapOf<String, MutableSet<OpenApiRouteDefinition>>()
-        for (route in routes.map(OpenApiRouteDefinition::from)) {
+        for (route in decode(routes)) {
             route.methods.mapTo(documents.operations) { method -> "${method.lowercase()} ${route.formattedPath}" }
             for (version in route.versions) {
-                byVersion.getOrPut(version.replace(" ", "-")) { linkedSetOf() }.add(route)
+                byVersion.getOrPut(version) { linkedSetOf() }.add(route)
             }
         }
 
         for ((version, definitions) in byVersion) {
-            documents.versions.getOrPut(version, ::newDocument).addRoutes(definitions)
+            val key = version.replace(" ", "-")
+            val previous = documents.versionNames.putIfAbsent(key, version)
+            if (previous != null && previous != version) {
+                context.reportError("OpenAPI versions '$previous' and '$version' share the filename openapi-$key.json", definitions.first().source)
+                continue
+            }
+            documents.versions.getOrPut(key, ::newDocument).addRoutes(definitions)
         }
     }
+
+    private var currentRoute: AnnotationSet? = null
 
     private fun newDocument(): OpenApiSchemaBuilder =
         OpenApiSchemaBuilder()
@@ -45,11 +62,19 @@ class OpenApiSchemaGenerator(
             .info { it.title(title).version(version) }
 
     private fun OpenApiSchemaBuilder.addRoutes(routes: Collection<OpenApiRouteDefinition>) {
+        val templates = mutableMapOf<String, String>()
         for (route in routes.sortedBy { it.formattedPath }) {
             if (route.ignore) {
                 continue
             }
 
+            val template = route.formattedPath.replace(Regex("[{][^}]+}"), "{}")
+            val previous = templates.putIfAbsent(template, route.formattedPath)
+            if (previous != null && previous != route.formattedPath) {
+                context.reportError("Conflicting path parameter names: $previous and ${route.formattedPath}", route.source)
+                continue
+            }
+            this@OpenApiSchemaGenerator.currentRoute = route.source
             val pathBuilder = path(route.formattedPath)
 
             for (method in route.methods.sorted()) {
@@ -80,6 +105,7 @@ class OpenApiSchemaGenerator(
             }
         }
 
+        this@OpenApiSchemaGenerator.currentRoute = null
         resolveComponentReferences { type -> context.typeSchemaGenerator.createTypeSchema(type) }
     }
 
@@ -221,13 +247,7 @@ class OpenApiSchemaGenerator(
         }
 
         if (mimeType == null) {
-            context.reportWarning(
-                """
-                OpenApi generator cannot find matching mime type defined.
-                Content:
-                    $content
-                """.trimIndent()
-            )
+            context.reportWarning("OpenApi generator cannot find matching mime type defined. Specify mimeType or from.", currentRoute)
             return null
         }
 
@@ -269,6 +289,10 @@ class OpenApiSchemaGenerator(
     private fun ObjectSchemaBuilder.buildProperties(properties: List<OpenApiContentPropertyDefinition>) {
         for (property in properties) {
             val source = property.from
+            if (source == null && property.type == null) {
+                context.reportError("OpenApiContentProperty '${property.name}' requires type or from", currentRoute)
+                continue
+            }
 
             when {
                 property.isArray && source != null ->
