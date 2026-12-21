@@ -19,8 +19,7 @@ class MixedDocumentsTest {
 
     @Test
     fun `discovery follows the router and only emits supported operations`() {
-        val app = Javalin.start { config ->
-            config.jetty.port = 0
+        val document = openApiDocument(version = "v2") { config ->
             config.router.caseInsensitiveRoutes = true
             config.router.treatMultipleSlashesAsSingleSlash = true
             config.registerPlugin(OpenApiPlugin {
@@ -33,14 +32,10 @@ class MixedDocumentsTest {
             config.routes.get("/items/{id}") {}
             config.routes.post("/items/{number}") {}
         }
-        try {
-            val result = Unirest.get("http://localhost:${app.port()}/openapi?v=v2").asString()
-            val paths = jsonMapper.readTree(result.body).path("paths")
-            assertThat(paths.fieldNames().asSequence().toList()).containsExactlyInAnyOrder("/files/{path}", "/items/{id}")
-            assertThat(paths.path("/items/{id}").at("/post/parameters/0/name").asText()).isEqualTo("id")
-        } finally {
-            app.stop()
-        }
+
+        val paths = document.path("paths")
+        assertThat(paths.fieldNames().asSequence().toList()).containsExactlyInAnyOrder("/files/{path}", "/items/{id}")
+        assertThat(paths.path("/items/{id}").at("/post/parameters/0/name").asText()).isEqualTo("id")
     }
 
     @Test
@@ -96,8 +91,7 @@ class MixedDocumentsTest {
 
     @Test
     fun `explicit runtime responses replace the fallback but extend documented responses`() {
-        val app = Javalin.start { config ->
-            config.jetty.port = 0
+        val document = openApiDocument(version = "v1") { config ->
             config.registerPlugin(OpenApiPlugin { it.withHook(RegisteredRoutesHook()) })
             for (method in listOf(HandlerType.POST, HandlerType.GET)) {
                 config.routes.addEndpoint(
@@ -108,14 +102,9 @@ class MixedDocumentsTest {
             }
         }
 
-        try {
-            val result = Unirest.get("http://localhost:${app.port()}/openapi?v=v1").asString()
-            val operations = jsonMapper.readTree(result.body).path("paths").path("/account")
-            assertThat(operations.at("/get/responses").fieldNames().asSequence().toList()).containsExactly("200", "201")
-            assertThat(operations.at("/post/responses").fieldNames().asSequence().toList()).containsExactly("201")
-        } finally {
-            app.stop()
-        }
+        val operations = document.path("paths").path("/account")
+        assertThat(operations.at("/get/responses").fieldNames().asSequence().toList()).containsExactly("200", "201")
+        assertThat(operations.at("/post/responses").fieldNames().asSequence().toList()).containsExactly("201")
     }
 
     @Test

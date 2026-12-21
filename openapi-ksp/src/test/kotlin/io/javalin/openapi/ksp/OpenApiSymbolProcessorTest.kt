@@ -82,8 +82,39 @@ class OpenApiSymbolProcessorTest {
 
         val account = doc.path("components").path("schemas").path("Account")
         assertThat(account.path("type").asText()).isEqualTo("object")
-        assertThat(account.path("properties").path("id").path("type").asText()).isEqualTo("string")
-        assertThat(account.path("properties").path("age").path("type").asText()).isEqualTo("integer")
+        assertThat(account.at("/properties/id/type").asText()).isEqualTo("string")
+        assertThat(account.at("/properties/age/type").asText()).isEqualTo("integer")
+    }
+
+    class ClasspathUser(val id: String, val age: Int, val tags: List<String>)
+
+    @Test
+    fun `resolves component properties from a precompiled Kotlin class`() {
+        val compilation = compileWithKsp(
+            SourceFile.kotlin(
+                "Users.kt",
+                """
+                package app
+                import io.javalin.openapi.*
+                import io.javalin.openapi.ksp.OpenApiSymbolProcessorTest.ClasspathUser
+
+                @OpenApi(
+                    path = "/users",
+                    responses = [OpenApiResponse(status = "200", content = [OpenApiContent(from = ClasspathUser::class)])]
+                )
+                class Users
+                """.trimIndent()
+            )
+        )
+
+        val user = compilation.generatedJson("openapi-default.json").at("/components/schemas/ClasspathUser")
+        assertThat(user.path("type").asText()).isEqualTo("object")
+        val properties = user.path("properties")
+        assertThat(properties.at("/id/type").asText()).isEqualTo("string")
+        assertThat(properties.at("/age/type").asText()).isEqualTo("integer")
+        assertThat(properties.at("/age/format").asText()).isEqualTo("int32")
+        assertThat(properties.at("/tags/type").asText()).isEqualTo("array")
+        assertThat(properties.at("/tags/items/type").asText()).isEqualTo("string")
     }
 
     @Test

@@ -30,3 +30,9 @@ fun propertyName(getterName: String): String =
         getterName.startsWith("get") -> getterName.removePrefix("get")
         else -> getterName.removePrefix("is")
     }.replaceFirstChar { it.lowercase() }
+
+fun propertyName(getterName: String, kotlinBoolean: Boolean): String =
+    when {
+        kotlinBoolean && getterName.startsWith("is") -> getterName
+        else -> propertyName(getterName)
+    }

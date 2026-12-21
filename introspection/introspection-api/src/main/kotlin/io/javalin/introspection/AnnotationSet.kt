@@ -1,5 +1,7 @@
 package io.javalin.introspection
 
+import java.lang.annotation.Repeatable as JavaRepeatable
+
 interface AnnotationSet {
 
     fun all(): List<AnnotationProjection>
@@ -13,6 +15,14 @@ interface AnnotationSet {
     fun contains(type: Class<out Annotation>): Boolean =
         find(type) != null
 
+}
+
+fun AnnotationSet.repeatedAnnotations(type: Class<out Annotation>): List<AnnotationProjection> {
+    val container = type.getAnnotation(JavaRepeatable::class.java)?.value?.java ?: return emptyList()
+    val values = find(container)?.get("value")?.asList() ?: return emptyList()
+    return values
+        .filterIsInstance<Map<String, Any?>>()
+        .map { RepeatableAnnotationProjection(type.simpleName, it) }
 }
 
 interface AnnotationProjection {

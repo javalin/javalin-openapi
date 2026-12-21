@@ -11,14 +11,13 @@ import io.javalin.introspection.FLUENT_ACCESSOR_ANNOTATION
 import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.MemberVisibility
 import io.javalin.introspection.PropertyProjection
-import io.javalin.introspection.RepeatableAnnotationProjection
 import io.javalin.introspection.StructureType
 import io.javalin.introspection.StructureType.DEFAULT
 import io.javalin.introspection.StructureType.DICTIONARY
 import io.javalin.introspection.isGetterName
 import io.javalin.introspection.propertyName
+import io.javalin.introspection.repeatedAnnotations
 import java.lang.annotation.Inherited
-import java.lang.annotation.Repeatable as JavaRepeatable
 import javax.annotation.processing.RoundEnvironment
 import javax.lang.model.element.AnnotationMirror
 import javax.lang.model.element.AnnotationValue
@@ -244,15 +243,11 @@ class JapTypeIntrospector(
         private fun returnTypeOf(getter: ExecutableElement): TypeMirror =
             (types.asMemberOf(receiver, getter) as ExecutableType).returnType
 
-        private fun ExecutableElement.propertyName(): String {
-            val name = simpleName.toString()
-            val owner = enclosingElement
-            return when {
-                name.startsWith("is") && owner.getAnnotation(Metadata::class.java) != null &&
-                    returnType.kind == TypeKind.BOOLEAN -> name
-                else -> propertyName(name)
-            }
-        }
+        private fun ExecutableElement.propertyName(): String =
+            propertyName(
+                getterName = simpleName.toString(),
+                kotlinBoolean = returnType.kind == TypeKind.BOOLEAN && enclosingElement.getAnnotation(Metadata::class.java) != null,
+            )
 
         private fun ExecutableElement.isGetter(): Boolean =
             when {
@@ -315,16 +310,12 @@ class JapTypeIntrospector(
                 ?.let { JapAnnotationProjection(it) }
 
         override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> {
-            val annotationMirrors = sources.flatMap { mirrors(it) }
-            val direct = annotationMirrors.filter { it.named(type) }.map { JapAnnotationProjection(it) }
-            // javac wraps repeated annotations in their @Repeatable container; unwrap its `value` array
-            val containerName = type.getAnnotation(JavaRepeatable::class.java)?.value?.java?.canonicalName
-            val container = containerName?.let { name -> annotationMirrors.firstOrNull { it.named(name) } }
-            val repeated = (container?.let { mirrorValues(it)["value"] } as? List<*>)
-                ?.filterIsInstance<Map<String, Any?>>()
-                ?.map { RepeatableAnnotationProjection(type.simpleName, it) }
-                .orEmpty()
-            return direct + repeated
+            val direct =
+                sources
+                    .flatMap { mirrors(it) }
+                    .filter { it.named(type) }
+                    .map { JapAnnotationProjection(it) }
+            return direct + repeatedAnnotations(type)
         }
 
         override fun all(): List<AnnotationProjection> =

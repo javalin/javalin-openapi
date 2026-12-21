@@ -18,8 +18,8 @@ import io.javalin.introspection.isGetterName
 import io.javalin.introspection.propertyName
 import java.lang.reflect.AnnotatedElement
 import java.lang.reflect.Array as JavaArray
-import java.lang.reflect.Field
 import java.lang.reflect.GenericArrayType
+import java.lang.reflect.Member
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.lang.reflect.ParameterizedType
@@ -182,29 +182,28 @@ private fun collectProperties(clazz: Class<*>, bindings: Bindings): List<Propert
         )
     }
 
-    for (method in clazz.methods) {
-        if (Modifier.isStatic(method.modifiers) || method.isBridge || method.isSynthetic) continue
-        if (method.parameterCount != 0 || method.declaringClass == Any::class.java) continue
-        if (method.returnType == Void.TYPE || !method.isPropertyGetter()) continue
-        if (propertyName(method.name) in componentNames) continue
-        if (getterNames.add(method.name)) {
-            properties += method.toProperty(bindings)
-        }
-    }
+    val hierarchy =
+        generateSequence<Class<*>>(clazz) { it.superclass }
+            .takeWhile { it != Any::class.java }
 
-    for (method in nonPublicGettersHierarchy(clazz)) {
-        if (propertyName(method.name) in componentNames) continue
-        if (getterNames.add(method.name)) {
-            properties += method.toProperty(bindings)
-        }
+    val nonPublicMethods =
+        hierarchy
+            .flatMap { it.declaredMethods.asSequence() }
+            .filterNot { Modifier.isPublic(it.modifiers) }
+            .filter { it.isInheritedBy(clazz) }
+
+    for (method in clazz.methods.asSequence() + nonPublicMethods) {
+        if (!method.isPropertyGetter()) continue
+        if (propertyName(method.name) in componentNames || !getterNames.add(method.name)) continue
+        properties += method.toProperty(bindings)
     }
 
     if (clazz.isRecord) {
         return properties
     }
 
-    for (field in declaredFieldsHierarchy(clazz)) {
-        if (Modifier.isStatic(field.modifiers) || field.isSynthetic) continue
+    for (field in hierarchy.flatMap { it.declaredFields.asSequence() }) {
+        if (Modifier.isStatic(field.modifiers) || field.isSynthetic || !field.isInheritedBy(clazz)) continue
         properties += PropertyProjection(
             name = field.name,
             type = reflect(field.genericType, bindings = bindings),
@@ -221,11 +220,10 @@ private fun collectProperties(clazz: Class<*>, bindings: Bindings): List<Propert
 
 private fun Method.toProperty(bindings: Bindings): PropertyProjection =
     PropertyProjection(
-        name = when {
-            name.startsWith("is") && declaringClass.isAnnotationPresent(Metadata::class.java) &&
-                returnType == Boolean::class.javaPrimitiveType -> name
-            else -> propertyName(name)
-        },
+        name = propertyName(
+            getterName = name,
+            kotlinBoolean = returnType == Boolean::class.javaPrimitiveType && declaringClass.isAnnotationPresent(Metadata::class.java),
+        ),
         type = reflect(genericReturnType, bindings = bindings),
         accessor = Accessor.GETTER,
         visibility = visibilityOf(modifiers),
@@ -235,7 +233,11 @@ private fun Method.toProperty(bindings: Bindings): PropertyProjection =
     )
 
 private fun Method.isPropertyGetter(): Boolean =
-    isGetterName(name) || annotations.any { it.annotationClass.java.name == FLUENT_ACCESSOR_ANNOTATION }
+    when {
+        Modifier.isStatic(modifiers) || isBridge || isSynthetic -> false
+        parameterCount != 0 || declaringClass == Any::class.java || returnType == Void.TYPE -> false
+        else -> isGetterName(name) || annotations.any { it.annotationClass.java.name == FLUENT_ACCESSOR_ANNOTATION }
+    }
 
 private fun visibilityOf(modifiers: Int): MemberVisibility =
     when {
@@ -245,44 +247,7 @@ private fun visibilityOf(modifiers: Int): MemberVisibility =
         else -> MemberVisibility.PACKAGE_PRIVATE
     }
 
-private fun declaredFieldsHierarchy(clazz: Class<*>): List<Field> {
-    val fields = mutableListOf<Field>()
-    var current: Class<*>? = clazz
-    while (current != null && current != Any::class.java) {
-        current.declaredFields.filterTo(fields) { field ->
-            memberIsInheritedBy(
-                type = clazz,
-                declaringClass = field.declaringClass,
-                modifiers = field.modifiers,
-            )
-        }
-        current = current.superclass
-    }
-    return fields
-}
-
-private fun nonPublicGettersHierarchy(clazz: Class<*>): List<Method> {
-    val getters = mutableListOf<Method>()
-    var current: Class<*>? = clazz
-    while (current != null && current != Any::class.java) {
-        for (method in current.declaredMethods) {
-            val modifiers = method.modifiers
-            if (Modifier.isStatic(modifiers) || Modifier.isPublic(modifiers) || method.isBridge || method.isSynthetic) continue
-            if (method.parameterCount != 0 || method.returnType == Void.TYPE || !method.isPropertyGetter()) continue
-            if (memberIsInheritedBy(clazz, method.declaringClass, modifiers)) {
-                getters += method
-            }
-        }
-        current = current.superclass
-    }
-    return getters
-}
-
-private fun memberIsInheritedBy(
-    type: Class<*>,
-    declaringClass: Class<*>,
-    modifiers: Int,
-): Boolean =
+private fun Member.isInheritedBy(type: Class<*>): Boolean =
     when {
         declaringClass == type -> true
         Modifier.isPrivate(modifiers) -> false

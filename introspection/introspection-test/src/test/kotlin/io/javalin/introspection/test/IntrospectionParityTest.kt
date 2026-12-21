@@ -21,6 +21,16 @@ class IntrospectionParityTest {
         assertThat(processedShape).isEqualTo(runtimeShape)
     }
 
+    private fun <T> assertAnnotationParity(type: KClass<*>, expected: T, read: (AnnotationSet) -> T) {
+        val runtimeValue = read(runtime.introspect(type.java).getAnnotations())
+        val processedValue = AnnotationProcessing.introspect(type) { read(it.getAnnotations()) }
+        val kspValue = SymbolProcessing.introspect(type) { read(it.getAnnotations()) }
+
+        assertThat(runtimeValue).isEqualTo(expected)
+        assertThat(processedValue).isEqualTo(expected)
+        assertThat(kspValue).isEqualTo(expected)
+    }
+
     @Test
     fun `scalar, collection, map and nested members match across backends`() = assertParity(Account::class)
 
@@ -75,79 +85,93 @@ class IntrospectionParityTest {
 
     @Test
     fun `annotation enumeration with meta-annotations matches across backends`() {
-        fun scan(annotations: AnnotationSet): Pair<String, String?> {
+        assertAnnotationParity(Scanned::class, "Tagged" to "x") { annotations ->
             val tagged = annotations.all().first { it.metadata.contains("MetaMarker") }
-            return tagged.simpleName to tagged["label"].asString()
+            tagged.simpleName to tagged["label"].asString()
         }
-        val runtimeScan = scan(runtime.introspect(Scanned::class.java).getAnnotations())
-        val processedScan = AnnotationProcessing.introspect(Scanned::class) { scan(it.getAnnotations()) }
-        assertThat(processedScan).isEqualTo(runtimeScan).isEqualTo("Tagged" to "x")
     }
 
     @Test
     fun `repeatable annotations enumerate identically across backends`() {
-        fun notes(annotations: AnnotationSet) = annotations.findAll(Note::class.java).map { it.get("value").asString() }
-        val runtimeNotes = notes(runtime.introspect(Noted::class.java).getAnnotations())
-        val processedNotes = AnnotationProcessing.introspect(Noted::class) { notes(it.getAnnotations()) }
-        assertThat(processedNotes).isEqualTo(runtimeNotes)
-        assertThat(runtimeNotes).containsExactlyInAnyOrder("a", "b")
+        assertAnnotationParity(Noted::class, listOf("a", "b")) { annotations ->
+            annotations.findAll(Note::class.java).map { it["value"].asString() }
+        }
     }
 
     @Test
     fun `nested annotation members normalize to maps identically across backends`() {
-        val runtimeMeta = runtime.introspect(Wrapped::class.java).getAnnotations().find(Outer::class.java)!!.get("meta").asMap()
-        val processedMeta = AnnotationProcessing.introspect(Wrapped::class) { it.getAnnotations().find(Outer::class.java)!!.get("meta").asMap() }
-        assertThat(processedMeta).isEqualTo(runtimeMeta).isEqualTo(mapOf("note" to "x"))
+        assertAnnotationParity(Wrapped::class, mapOf("note" to "x")) { annotations ->
+            annotations.find(Outer::class.java)?.get("meta")?.asMap()
+        }
     }
 
     @Test
     fun `Class-valued annotation members resolve identically across backends`() {
-        val runtimeAnnotations = runtime.introspect(Holder::class.java).getAnnotations()
-        val runtimeRef = runtimeAnnotations.find(Ref::class.java)?.get("value")?.asClassDefinition()?.fullName
-        val runtimeRefs = runtimeAnnotations.find(Refs::class.java)?.get("value")?.asClassDefinitions().orEmpty().map { it.fullName }
-
-        val (processedRef, processedRefs) = AnnotationProcessing.introspect(Holder::class) {
-            val annotations = it.getAnnotations()
-            annotations.find(Ref::class.java)?.get("value")?.asClassDefinition()?.fullName to annotations.find(Refs::class.java)?.get("value")?.asClassDefinitions().orEmpty().map { it.fullName }
+        val address = Address::class.java.name
+        val expected = address to listOf(address, Color::class.java.name)
+        assertAnnotationParity(Holder::class, expected) { annotations ->
+            assertThat(annotations.contains("Ref")).isTrue()
+            val ref = annotations.find(Ref::class.java)?.get("value")?.asClassDefinition()
+            val refs = annotations.find(Refs::class.java)?.get("value")?.asClassDefinitions().orEmpty()
+            ref?.fullName to refs.map { it.fullName }
         }
-
-        assertThat(processedRef).isEqualTo(runtimeRef).isEqualTo(Address::class.java.name)
-        assertThat(processedRefs).isEqualTo(runtimeRefs).containsExactly(Address::class.java.name, Color::class.java.name)
     }
 
     @Test
     fun `primitive array annotation members normalize identically across backends`() {
-        val runtimeInts = runtime.introspect(Flagged::class.java).getAnnotations().find(Flags::class.java)!!.get("ints").asList()
-        val processedInts = AnnotationProcessing.introspect(Flagged::class) { it.getAnnotations().find(Flags::class.java)!!.get("ints").asList() }
-        assertThat(processedInts).isEqualTo(runtimeInts).isEqualTo(listOf(1, 2, 3))
+        assertAnnotationParity(Flagged::class, listOf(1, 2, 3)) { annotations ->
+            annotations.find(Flags::class.java)?.get("ints")?.asList()
+        }
     }
 
     @Test
-    fun `KSP reports the same property names and types as reflection`() {
-        fun namesAndTypes(definition: ClassDefinition) =
-            definition.getProperties().map { it.name to it.type.fullName }.toSet()
-        val runtimeProperties = namesAndTypes(runtime.introspect(Address::class.java))
-        val kspProperties = SymbolProcessing.introspect(Address::class) { namesAndTypes(it) }
-        assertThat(kspProperties).isEqualTo(runtimeProperties)
-            .isEqualTo(setOf("city" to String::class.java.name, "zip" to String::class.java.name))
+    fun `KSP getter types and structures match reflection`() {
+        fun getters(type: ClassDefinition) =
+            type
+                .getProperties()
+                .filter { it.accessor == Accessor.GETTER }
+                .associate { it.name to (it.type.fullName to it.type.structureType) }
+
+        val runtimeProperties = getters(runtime.introspect(Account::class.java))
+        val kspProperties = SymbolProcessing.introspect(Account::class, ::getters)
+        assertThat(kspProperties).isEqualTo(runtimeProperties).containsAllEntriesOf(
+            mapOf(
+                "id" to ("java.lang.String" to StructureType.DEFAULT),
+                "age" to ("java.lang.Integer" to StructureType.DEFAULT),
+                "color" to (Color::class.java.name to StructureType.DEFAULT),
+                "address" to (Address::class.java.name to StructureType.DEFAULT),
+                "tags" to ("java.util.List" to StructureType.ARRAY),
+                "meta" to ("java.util.Map" to StructureType.DICTIONARY),
+            )
+        )
     }
 
     @Test
     fun `KSP collapses each property to a single getter where the JVM backends split field and getter`() {
-        val kspAccessors = SymbolProcessing.introspect(Address::class) { definition ->
-            definition.getProperties().map { it.accessor }
+        val kspProperties = SymbolProcessing.introspect(Address::class) { definition ->
+            val properties = definition.getProperties()
+            assertThat(properties.map { it.accessor }).containsExactly(Accessor.GETTER, Accessor.GETTER)
+            properties.associate { it.name to it.type.fullName }
         }
-        assertThat(kspAccessors).containsExactly(Accessor.GETTER, Accessor.GETTER)
 
-        val runtimeAccessors = runtime.introspect(Address::class.java).getProperties().map { it.accessor }.toSet()
-        assertThat(runtimeAccessors).containsExactlyInAnyOrder(Accessor.GETTER, Accessor.FIELD)
+        val runtimeProperties = runtime.introspect(Address::class.java).getProperties()
+        val runtimeGetters =
+            runtimeProperties
+                .filter { it.accessor == Accessor.GETTER }
+                .associate { it.name to it.type.fullName }
+
+        assertThat(runtimeProperties.map { it.accessor }).containsOnly(Accessor.GETTER, Accessor.FIELD)
+        assertThat(kspProperties).isEqualTo(runtimeGetters).isEqualTo(mapOf("city" to "java.lang.String", "zip" to "java.lang.String"))
     }
 
     @Test
     fun `KSP enum constants match reflection`() {
-        val runtimeConstants = runtime.introspect(Color::class.java).getEnumConstants().map { it.name }.sorted()
-        val kspConstants = SymbolProcessing.introspect(Color::class) { it.getEnumConstants().map { constant -> constant.name }.sorted() }
-        assertThat(kspConstants).isEqualTo(runtimeConstants).isEqualTo(listOf("GREEN", "RED"))
+        val runtimeConstants = runtime.introspect(Color::class.java).getEnumConstants().map { it.name }
+        val kspConstants = SymbolProcessing.introspect(Color::class) { color ->
+            assertThat(color.isEnum()).isTrue()
+            color.getEnumConstants().map { it.name }
+        }
+        assertThat(kspConstants).isEqualTo(runtimeConstants).containsExactly("RED", "GREEN")
     }
 
     @Test
@@ -168,15 +192,9 @@ class IntrospectionParityTest {
 
     @Test
     fun `nested annotation classes can be found by class across backends`() {
-        fun value(definition: ClassDefinition): String? =
-            definition.getAnnotations().find(AnnotationContainer.Nested::class.java)?.get("value")?.asString()
-
-        val runtimeValue = value(runtime.introspect(NestedAnnotated::class.java))
-        val processedValue = AnnotationProcessing.introspect(NestedAnnotated::class) { value(it) }
-        val kspValue = SymbolProcessing.introspect(NestedAnnotated::class) { value(it) }
-
-        assertThat(processedValue).isEqualTo(runtimeValue).isEqualTo("nested")
-        assertThat(kspValue).isEqualTo(runtimeValue)
+        assertAnnotationParity(NestedAnnotated::class, "nested") { annotations ->
+            annotations.find(AnnotationContainer.Nested::class.java)?.get("value")?.asString()
+        }
     }
 }
 

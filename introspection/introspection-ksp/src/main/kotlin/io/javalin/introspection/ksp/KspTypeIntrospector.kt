@@ -26,15 +26,14 @@ import io.javalin.introspection.EnumConstant
 import io.javalin.introspection.FLUENT_ACCESSOR_ANNOTATION
 import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.PropertyProjection
-import io.javalin.introspection.RepeatableAnnotationProjection
 import io.javalin.introspection.StructureType
 import io.javalin.introspection.StructureType.DEFAULT
 import io.javalin.introspection.StructureType.DICTIONARY
 import io.javalin.introspection.MemberVisibility
 import io.javalin.introspection.isGetterName
 import io.javalin.introspection.propertyName
+import io.javalin.introspection.repeatedAnnotations
 import java.lang.annotation.Inherited
-import java.lang.annotation.Repeatable as JavaRepeatable
 
 class UnresolvedTypeException(val type: String) : RuntimeException(type)
 
@@ -247,7 +246,7 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                         }
                         PropertyProjection(
                             name = property.getter?.annotations
-                                ?.firstOrNull { it.annotationType.resolve().declaration.qualifiedName?.asString() == "kotlin.jvm.JvmName" }
+                                ?.firstOrNull { it.qualifiedName() == "kotlin.jvm.JvmName" }
                                 ?.let { propertyName(it.arguments.first().value as String) }
                                 ?: property.simpleName.asString(),
                             type = resolve(propertyType),
@@ -269,12 +268,11 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                     .filter { it.parameters.isEmpty() && it.extensionReceiver == null }
                     .filterNot { function ->
                         declaration.classKind == ClassKind.OBJECT && !declaration.isCompanionObject &&
-                            function.annotations.any { it.annotationType.resolve().declaration.qualifiedName?.asString() == "kotlin.jvm.JvmStatic" }
+                            function.annotations.any { it.qualifiedName() == "kotlin.jvm.JvmStatic" }
                     }
                     .mapNotNull { function ->
                         val name = resolver.getJvmName(function) ?: function.simpleName.asString()
-                        val annotations = KspAnnotations(function)
-                        if (!isGetterName(name) && function.annotations.none { it.annotationType.resolve().declaration.qualifiedName?.asString() == FLUENT_ACCESSOR_ANNOTATION }) {
+                        if (!isGetterName(name) && function.annotations.none { it.qualifiedName() == FLUENT_ACCESSOR_ANNOTATION }) {
                             return@mapNotNull null
                         }
                         val returnType = when {
@@ -292,7 +290,7 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                             visibility = visibilityOf(function.getVisibility()),
                             transient = false,
                             source = function,
-                            annotations = annotations,
+                            annotations = KspAnnotations(function),
                         )
                     }
                     .toList()
@@ -339,20 +337,12 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                 ?.let { KspAnnotationProjection(it) }
 
         override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> {
-            val annotations = annotations()
             val direct =
-                annotations
+                annotations()
                     .filter { it.named(type) }
                     .map { KspAnnotationProjection(it) }
 
-            val containerName = type.getAnnotation(JavaRepeatable::class.java)?.value?.java?.canonicalName
-            val repeated = containerName
-                ?.let { name -> annotations.firstOrNull { it.qualifiedName() == name } }
-                ?.let { argumentValues(it)["value"] as? List<*> }
-                ?.filterIsInstance<Map<String, Any?>>()
-                ?.map { RepeatableAnnotationProjection(type.simpleName, it) }
-                .orEmpty()
-            return direct + repeated
+            return direct + repeatedAnnotations(type)
         }
 
         override fun all(): List<AnnotationProjection> =

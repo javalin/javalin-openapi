@@ -3,6 +3,7 @@ import io.javalin.openapi.OpenApi
 import io.javalin.openapi.dynamic.ReflectionSchemaContext
 import io.javalin.openapi.experimental.processor.shared.jsonMapper
 import io.javalin.openapi.plugin.OpenApiPlugin
+import io.javalin.openapi.plugin.OpenApiPluginConfiguration
 import kong.unirest.Unirest
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -15,6 +16,21 @@ class OpenApiPluginTest {
     private object OpenApiTest
 
     private data class DefinitionConfigurationUser(val id: String)
+
+    private fun openApiDocument(configure: (OpenApiPluginConfiguration) -> Unit): String {
+        val app = Javalin.start { config ->
+            config.jetty.port = 0
+            config.registerPlugin(OpenApiPlugin(configure))
+        }
+
+        try {
+            val response = Unirest.get("http://localhost:${app.port()}/openapi").asString()
+            assertThat(response.status).isEqualTo(200)
+            return response.body
+        } finally {
+            app.stop()
+        }
+    }
 
     @Test
     fun `failed renders retry and successful renders stay cached`() {
@@ -39,111 +55,49 @@ class OpenApiPluginTest {
 
     @Test
     fun `should support schema modifications in definition configuration`() {
-        val app =
-            Javalin.start { config ->
-                config.jetty.port = 0
-
-                config.registerPlugin(
-                    OpenApiPlugin { openApiConfig ->
-                        openApiConfig.withDefinitionConfiguration { _, builder ->
-                            builder.info {
-                                it.title("My API")
-                            }
-                        }
-                    }
-                )
+        val response = openApiDocument { plugin ->
+            plugin.withDefinitionConfiguration { _, builder ->
+                builder.info { it.title("My API") }
             }
-
-        try {
-            val response = Unirest.get("http://localhost:${app.port()}/openapi")
-                .asString()
-                .body
-
-            assertThat(response).contains(""""title" : "My API"""")
-        } finally {
-            app.stop()
         }
+
+        assertThat(response).contains(""""title" : "My API"""")
     }
 
     @Test
     fun `should support empty definition configuration`() {
-        val app = Javalin.start { config ->
-            config.jetty.port = 0
-
-            config.registerPlugin(
-                OpenApiPlugin {
-                    it.withDefinitionConfiguration { _, _ -> }
-                }
-            )
+        val response = openApiDocument { plugin ->
+            plugin.withDefinitionConfiguration { _, _ -> }
         }
 
-        try {
-            val response = Unirest.get("http://localhost:${app.port()}/openapi")
-                .asString()
-                .body
-
-            assertThat(response).contains(""""title" : """"")
-        } finally {
-            app.stop()
-        }
+        assertThat(response).contains(""""title" : """"")
     }
 
     @Test
     fun `should support explicit schema reference resolution in definition configuration`() {
         val schemaContext = ReflectionSchemaContext()
-
-        val app = Javalin.start { config ->
-            config.jetty.port = 0
-
-            config.registerPlugin(
-                OpenApiPlugin {
-                    it.withDefinitionConfiguration { _, builder ->
-                        builder.path("/runtime-user").operation("get") {
-                            responses {
-                                response("200") {
-                                    description("OK")
-                                    content {
-                                        mediaType("application/json") {
-                                            schema(schemaContext.inlineSchema(DefinitionConfigurationUser::class.java))
-                                        }
-                                    }
+        val response = openApiDocument { plugin ->
+            plugin.withDefinitionConfiguration { _, builder ->
+                builder.path("/runtime-user").operation("get") {
+                    responses {
+                        response("200") {
+                            description("OK")
+                            content {
+                                mediaType("application/json") {
+                                    schema(schemaContext.inlineSchema(DefinitionConfigurationUser::class.java))
                                 }
                             }
                         }
-                        builder.resolveComponentReferences { type -> schemaContext.componentSchema(type) }
                     }
                 }
-            )
+                builder.resolveComponentReferences(schemaContext::componentSchema)
+            }
         }
 
-        try {
-            val response = Unirest.get("http://localhost:${app.port()}/openapi")
-                .asString()
-                .body
-
-            val document = jsonMapper.readTree(response)
-            val schema = document
-                .path("paths")
-                .path("/runtime-user")
-                .path("get")
-                .path("responses")
-                .path("200")
-                .path("content")
-                .path("application/json")
-                .path("schema")
-
-            assertThat(schema.path("\$ref").asText()).isEqualTo("#/components/schemas/DefinitionConfigurationUser")
-            assertThat(document.path("components").path("schemas").has("DefinitionConfigurationUser")).isTrue()
-            assertThat(
-                document.path("components")
-                    .path("schemas")
-                    .path("DefinitionConfigurationUser")
-                    .path("properties")
-                    .has("id")
-            ).isTrue()
-        } finally {
-            app.stop()
-        }
+        val document = jsonMapper.readTree(response)
+        val schema = document.at("/paths/~1runtime-user/get/responses/200/content/application~1json/schema")
+        val user = document.at("/components/schemas/DefinitionConfigurationUser")
+        assertThat(schema.path("\$ref").asText()).isEqualTo("#/components/schemas/DefinitionConfigurationUser")
+        assertThat(user.path("properties").has("id")).isTrue()
     }
-
 }
