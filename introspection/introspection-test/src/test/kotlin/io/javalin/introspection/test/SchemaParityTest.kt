@@ -9,9 +9,12 @@ import com.tschuchort.compiletesting.symbolProcessorProviders
 import com.tschuchort.compiletesting.useKsp2
 import io.javalin.openapi.OpenApi
 import io.javalin.openapi.dynamic.ReflectionSchemaContext
+import io.javalin.openapi.experimental.SimpleType
+import io.javalin.openapi.experimental.defaults.createDefaultSimpleTypeMappings
 import io.javalin.openapi.experimental.processor.shared.jsonMapper
 import io.javalin.openapi.ksp.OpenApiSymbolProcessorProvider
 import io.javalin.openapi.processor.OpenApiAnnotationProcessor
+import io.javalin.openapi.schema.OpenApiDocuments
 import io.javalin.openapi.schema.OpenApiSchemaGenerator
 import org.assertj.core.api.Assertions.assertThat
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
@@ -69,6 +72,33 @@ class SchemaParityTest {
 
         class Child(val id: Int)
 
+        @JvmInline
+        value class UserId(val value: String) {
+            val prefix: String
+                get() = value.substringBefore('-')
+        }
+
+        @JvmInline
+        value class NumericId(val value: Long)
+
+        @JvmInline
+        @OpenApiPropertyType(String::class)
+        value class ExternalId(val value: Long)
+
+        @JsonSchema(requireNonNulls = false)
+        class Ids(val ids: List<ExternalId>, val userIds: List<UserId>)
+
+        @JsonSchema
+        class Patch(val target: NumericId, val id: NumericId? = null)
+
+        @JsonSchema(requireNonNulls = false)
+        class Owner {
+            val id = UserId("user-1")
+        }
+
+        @JsonSchema(requireNonNulls = false)
+        class ExposedOwner(@get:JvmName("getId") val id: UserId)
+
         @JsonSchema
         class NullableValues(
             val name: String?,
@@ -112,19 +142,66 @@ class SchemaParityTest {
 
         @JsonSchema
         class Flag(val isActive: Boolean) {
-            val isReady: Boolean get() = isActive
+            @get:OpenApiNullable
+            val isReady: Boolean? get() = isActive
+
+            @get:JvmName("isVisible")
+            @get:OpenApiNullable
+            val visible: Boolean? get() = isActive
+
+            @OpenApiNullable
+            fun isEnabled(): Boolean? = true
         }
+
+        @JsonSchema(requireNonNulls = false, generateResource = false)
+        class Box<T>(val value: T)
+        class Boxed : ArrayList<Box<Boxed>>()
+        class Rows<T> : ArrayList<List<T>>()
+        class Branches : ArrayList<Branches>()
+        class Directory : HashMap<String, Directory>()
+
+        @JsonSchema(requireNonNulls = false)
+        class RecursiveContainers(
+            @get:OpenApiIgnore val hidden: Directory,
+            val branches: Branches,
+        )
+
+        @JsonSchema(requireNonNulls = false)
+        class RecursiveMap(val directory: Directory)
+
+        @JsonSchema(requireNonNulls = false)
+        class ExpandingContainer(val layers: Layers<String>)
+
+        @JsonSchema(requireNonNulls = false)
+        class BoxedContainer(val boxed: Boxed)
 
         typealias Label = String
         typealias Labels = List<Label>
         class Names : ArrayList<String>()
         class Lookup : HashMap<String, Int>()
 
+        @JsonSchema
+        @OpenApiPropertyType(String::class)
+        class Ticket
+
+        @OpenApiPropertyType(String::class)
+        class Tags : ArrayList<String>()
+
+        @JsonSchema(requireNonNulls = false)
+        class RedirectedCollection(val tags: Tags)
+
+        @JsonSchema(requireNonNulls = false)
+        class Accessors(
+            @get:JvmName("readToken") val token: String,
+            @get:JvmName("readLabel") @get:OpenApiName("label") val label: String,
+        )
+
         @JsonSchema(requireNonNulls = false)
         class Adapted(
             val _id: Label,
             val labels: Labels,
             val names: Names,
+            val rows: Rows<Rows<String>>,
             val lookup: Lookup,
             val bytes: List<Byte>,
             @get:JvmName("getTitle") val original: String,
@@ -218,6 +295,15 @@ class SchemaParityTest {
             responses = [OpenApiResponse(status = "200", content = [OpenApiContent(OptionalValues::class)])],
         )
         @OpenApi(
+            path = "/recursive-containers",
+            responses = [
+                OpenApiResponse(status = "200", content = [OpenApiContent(RecursiveContainers::class)]),
+                OpenApiResponse(status = "201", content = [OpenApiContent(RecursiveMap::class)]),
+                OpenApiResponse(status = "202", content = [OpenApiContent(BoxedContainer::class)]),
+                OpenApiResponse(status = "203", content = [OpenApiContent(ExpandingContainer::class)]),
+            ],
+        )
+        @OpenApi(
             path = "/containers",
             responses = [OpenApiResponse(status = "200", content = [OpenApiContent(Containers::class)])],
         )
@@ -238,6 +324,23 @@ class SchemaParityTest {
             path = "/boxed",
             methods = [HttpMethod.POST],
             requestBody = OpenApiRequestBody(content = [OpenApiContent(Array<Byte>::class)]),
+        )
+        @OpenApi(
+            path = "/page",
+            responses = [OpenApiResponse(status = "200", content = [OpenApiContent(Page::class)])],
+        )
+        @OpenApi(
+            path = "/owners",
+            responses = [OpenApiResponse(
+                status = "200",
+                content = [OpenApiContent(
+                    type = "application/vnd.example+json",
+                    properties = [
+                        OpenApiContentProperty(name = "owner", from = Child::class),
+                        OpenApiContentProperty(name = "label", type = "string"),
+                    ],
+                )],
+            )],
         )
         class Endpoint
 
@@ -299,6 +402,14 @@ class SchemaParityTest {
 
         @JsonSchema(requireNonNulls = false)
         object StaticGetters {
+            const val VERSION = "1"
+
+            @JvmStatic
+            val active = true
+
+            @get:JvmStatic
+            val status = "ready"
+
             @JvmStatic
             fun getIgnored(): String =
                 ""
@@ -306,6 +417,13 @@ class SchemaParityTest {
             fun getName(): String =
                 ""
         }
+
+        @JsonSchema(requireNonNulls = false)
+        class PublicField(@JvmField val code: String, val label: String)
+
+        @JsonSchema(requireNonNulls = false)
+        @OpenApiByFields
+        class IncludedField(@JvmField val code: String, val label: String)
 
         class CompanionOwner {
             @JsonSchema(requireNonNulls = false)
@@ -348,6 +466,98 @@ class SchemaParityTest {
         }
     """.trimIndent())
 
+    private val javaBean = SourceFile.java("Point.java", """
+        package parity;
+
+        @io.javalin.openapi.JsonSchema
+        public class Point extends BasePoint {
+            public int getxAxis() { return 1; }
+            public boolean isActive() { return true; }
+            public boolean isxEnabled() { return true; }
+        }
+
+        class BasePoint {
+            public int getOffset() { return 1; }
+        }
+    """.trimIndent())
+
+    private val publicFields = SourceFile.java("Contact.java", """
+        package parity;
+        import io.javalin.openapi.*;
+
+        @JsonSchema(requireNonNulls = false)
+        @OpenApiByFields
+        public class Contact {
+            public String name;
+            public String internalId;
+
+            @OpenApiDescription("Full name")
+            public String getName() { return name; }
+
+            @OpenApiIgnore
+            public String getInternalId() { return internalId; }
+        }
+    """.trimIndent())
+
+    private val status = SourceFile.java("Signal.java", """
+        package parity;
+        import io.javalin.openapi.*;
+
+        @JsonSchema(requireNonNulls = false)
+        public class Signal {
+            public String getStatus() { return "ready"; }
+
+            @OpenApiName("statusCode")
+            public int status() { return 200; }
+        }
+    """.trimIndent())
+
+    private val byFields = SourceFile.java("User.java", """
+        package parity;
+        import io.javalin.openapi.*;
+
+        @JsonSchema(requireNonNulls = false)
+        @OpenApiByFields(Visibility.PRIVATE)
+        public class User {
+            private String name;
+
+            @OpenApiRequired
+            @OpenApiDescription("Full name")
+            public String getName() { return name; }
+
+            public String getEmail() { return email; }
+
+            @OpenApiRequired
+            @OpenApiDescription("Email address")
+            private String email;
+
+            @OpenApiPropertyType(definedBy = Long.class)
+            private String id;
+
+            public String getId() { return id; }
+
+            @OpenApiName("display_name")
+            private String displayName;
+            public String getDisplayName() { return displayName; }
+
+            @OpenApiIgnore
+            private String internalId;
+            public String getInternalId() { return internalId; }
+
+            private String password;
+            @OpenApiIgnore
+            public String getPassword() { return password; }
+        }
+    """.trimIndent())
+
+    private val layers = SourceFile.java("Layers.java", """
+        package parity;
+        import java.util.ArrayList;
+        import java.util.List;
+
+        public class Layers<T> extends ArrayList<Layers<List<T>>> {}
+    """.trimIndent())
+
     private lateinit var ap: CompiledSources
     private lateinit var ksp: CompiledSources
 
@@ -361,7 +571,7 @@ class SchemaParityTest {
 
     private fun compile(useKsp: Boolean): CompiledSources {
         val compilation = KotlinCompilation().apply {
-            sources = listOf(source, record)
+            sources = listOf(source, record, javaBean, publicFields, status, layers)
             inheritClassPath = true
             jvmTarget = "17"
             when {
@@ -369,7 +579,10 @@ class SchemaParityTest {
                     useKsp2()
                     symbolProcessorProviders = mutableListOf(OpenApiSymbolProcessorProvider())
                 }
-                else -> annotationProcessors = listOf(OpenApiAnnotationProcessor())
+                else -> {
+                    sources = sources + byFields
+                    annotationProcessors = listOf(OpenApiAnnotationProcessor())
+                }
             }
         }
         val result = compilation.compile()
@@ -440,9 +653,12 @@ class SchemaParityTest {
         val context = ReflectionSchemaContext()
         val endpoint = context.introspect(ap.classLoader.loadClass("parity.Endpoint"))
         val routes = listOf(context.annotationsOf(endpoint))
-        val runtimeDocument = jsonMapper.readTree(
-            OpenApiSchemaGenerator(context = context, title = "", version = "").generateSchema(routes)
-        )
+        val documents = OpenApiDocuments()
+        val generator = OpenApiSchemaGenerator(context = context, title = "", version = "")
+        generator.generateVersionedSchemas(routes, documents)
+        val resources = mutableMapOf<String, String>()
+        documents.writeTo { path, json -> resources[path] = json }
+        val runtimeDocument = jsonMapper.readTree(resources.getValue(resource))
 
         assertThat(kspDocument).isEqualTo(apDocument)
         assertThat(runtimeDocument).isEqualTo(apDocument)
@@ -588,6 +804,50 @@ class SchemaParityTest {
     }
 
     @Test
+    fun `public Java fields honor getter annotations on every backend`() {
+        val properties = schema("Contact").path("properties")
+        assertThat(properties.has("internalId")).isFalse()
+        assertThat(properties.at("/name/description").asText()).isEqualTo("Full name")
+    }
+
+    @Test
+    fun `Java fields and getters preserve descriptions and required names in either order`() {
+        val schema = jsonMapper.readTree(ap.resources.resolve("json-schemes/parity.User"))
+        for (document in listOf(schema, runtimeSchema("User"))) {
+            assertThat(document.at("/properties/name/description").asText()).isEqualTo("Full name")
+            assertThat(document.at("/properties/email/description").asText()).isEqualTo("Email address")
+            assertThat(document.at("/properties/id/type").asText()).isEqualTo("integer")
+            assertThat(document.path("required").map { it.asText() }).containsExactlyInAnyOrder("name", "email")
+        }
+    }
+
+    @Test
+    fun `renaming or ignoring a Java property applies to both the field and the getter`() {
+        val schema = jsonMapper.readTree(ap.resources.resolve("json-schemes/parity.User"))
+        for (document in listOf(schema, runtimeSchema("User"))) {
+            assertThat(document.path("properties").properties().map { it.key })
+                .containsExactlyInAnyOrder("id", "name", "email", "display_name")
+        }
+    }
+
+    @Test
+    fun `Java getter names match the serialized properties`() {
+        val point = ap.classLoader.loadClass("parity.Point").getConstructor().newInstance()
+        val serialized = jacksonObjectMapper().valueToTree<JsonNode>(point)
+        val names = serialized.properties().map { it.key }
+        val resource = "json-schemes/parity.Point"
+        val schemas = listOf(
+            jsonMapper.readTree(ap.resources.resolve(resource)),
+            jsonMapper.readTree(ksp.resources.resolve(resource)),
+            runtimeSchema("Point"),
+        )
+        for (schema in schemas) {
+            assertThat(schema.path("properties").properties().map { it.key }).containsExactlyInAnyOrderElementsOf(names)
+            assertThat(schema.path("required").map { it.asText() }).containsExactlyInAnyOrderElementsOf(names)
+        }
+    }
+
+    @Test
     fun `Kotlin optionality and explicit null are independent`() {
         val expected = jsonMapper.readTree(
             // language=json
@@ -619,7 +879,45 @@ class SchemaParityTest {
     }
 
     @Test
+    fun `recursive container items refer to their enclosing schema`() {
+        val components = document().at("/components/schemas")
+        for ((model, property, child) in listOf(
+            Triple("RecursiveContainers", "branches", "items"),
+            Triple("RecursiveMap", "directory", "additionalProperties"),
+            Triple("ExpandingContainer", "layers", "items"),
+        )) {
+            val properties = schema(model).path("properties")
+            assertThat(properties.has("hidden")).isFalse()
+            val anchor = properties.path(property).path($$"$anchor").asText()
+            assertThat(anchor).isNotBlank()
+            assertThat(properties.path(property).path(child).path($$"$ref").asText()).isEqualTo("#$anchor")
+
+            val published = components.at("/$model/properties/$property")
+            val reference = published.path(child).path($$"$ref").asText()
+            assertThat(reference).startsWith("#/components/schemas/")
+            assertThat(components.path(reference.substringAfterLast('/'))).isEqualTo(published)
+        }
+    }
+
+    @Test
+    fun `recursive containers retain their shape through generic properties`() {
+        val inline = schema("BoxedContainer").at("/properties/boxed/items")
+        val anchor = inline.path($$"$anchor").asText()
+        assertThat(anchor).isNotBlank()
+        assertThat(inline.at("/properties/value/items").path($$"$ref").asText()).isEqualTo("#$anchor")
+
+        val components = document().at("/components/schemas")
+        val item = components.at("/BoxedContainer/properties/boxed/items")
+        val box = item.path($$"$ref").asText().substringAfterLast('/')
+        val boxed = components.path(box).at("/properties/value")
+        assertThat(boxed.path("type").asText()).isEqualTo("array")
+        assertThat(boxed.path("items")).isEqualTo(item)
+    }
+
+    @Test
     fun `nested arrays and collections keep every container`() {
+        val rows = schema("Adapted").at("/properties/rows")
+        assertThat(rows.at("/items/items/items/items/type").asText()).isEqualTo("string")
         val properties = schema("Containers").path("properties")
         val matrix = jsonMapper.readTree(
             // language=json
@@ -667,6 +965,29 @@ class SchemaParityTest {
     }
 
     @Test
+    fun `a standalone scalar override describes the scalar instead of its getters`() {
+        assertThat(schema("Ticket").path("type").asText()).isEqualTo("string")
+    }
+
+    @Test
+    fun `a type override on a collection subclass applies to its uses`() {
+        assertThat(schema("RedirectedCollection").at("/properties/tags/type").asText()).isEqualTo("string")
+    }
+
+    @Test
+    fun `a renamed method is a getter only by convention or explicit annotation`() {
+        val properties = schema("Accessors").path("properties")
+        assertThat(properties.properties().map { it.key }).containsExactly("label")
+    }
+
+    @Test
+    fun `a named fluent accessor can coexist with a bean getter`() {
+        val properties = schema("Signal").path("properties")
+        assertThat(properties.at("/status/type").asText()).isEqualTo("string")
+        assertThat(properties.at("/statusCode/type").asText()).isEqualTo("integer")
+    }
+
+    @Test
     fun `aliases inherited containers and getter names match the wire shape`() {
         val properties = schema("Adapted").path("properties")
         assertThat(properties.at("/_id/type").asText()).isEqualTo("string")
@@ -688,11 +1009,67 @@ class SchemaParityTest {
     }
 
     @Test
+    fun `content properties can mix a class reference and an explicit type`() {
+        val content = document().path("paths").path("/owners").at("/get/responses/200/content")
+        val properties = content.path("application/vnd.example+json").at("/schema/properties")
+        assertThat(properties.at($$"/owner/$ref").asText()).isEqualTo("#/components/schemas/Child")
+        assertThat(properties.at("/label/type").asText()).isEqualTo("string")
+    }
+
+    @Test
+    fun `boxed value classes use their underlying type unless explicitly overridden`() {
+        val properties = schema("Ids").path("properties")
+        assertThat(properties.at("/userIds/items/type").asText()).isEqualTo("string")
+        assertThat(properties.at("/ids/items/type").asText()).isEqualTo("string")
+    }
+
+    @Test
+    fun `a configured scalar format takes precedence over value class unwrapping`() {
+        val mappings = createDefaultSimpleTypeMappings()
+        mappings["parity.UserId"] = SimpleType(type = "string", format = "custom-id")
+        val context = ReflectionSchemaContext(mappings)
+        val type = context.introspect(ap.classLoader.loadClass("parity.Ids"))
+        val items = context.componentSchema(type).json.at("/properties/userIds/items")
+        assertThat(items.path("format").asText()).isEqualTo("custom-id")
+    }
+
+    @Test
+    fun `boxed numeric value class properties stay optional`() {
+        val symbols = jsonMapper.readTree(ksp.resources.resolve("json-schemes/parity.Patch"))
+        for (schema in listOf(symbols, runtimeSchema("Patch"))) {
+            assertThat(schema.path("required").map { it.asText() }).containsExactly("target")
+            assertThat(schema.at("/properties/id/format").asText()).isEqualTo("int64")
+        }
+    }
+
+    @Test
+    fun `raw class literals use the class name without type arguments`() {
+        val page = document().path("paths").path("/page").at("/get/responses/200/content/application~1json/schema")
+        assertThat(page.path($$"$ref").asText()).isEqualTo("#/components/schemas/Page")
+    }
+
+    @Test
+    fun `KSP and reflection describe the serialized Kotlin value class property`() {
+        val owner = ap.classLoader.loadClass("parity.Owner").getDeclaredConstructor().newInstance()
+        val serialized = jacksonObjectMapper().valueToTree<JsonNode>(owner)
+        assertThat(serialized.path("id").asText()).isEqualTo("user-1")
+
+        val symbols = jsonMapper.readTree(ksp.resources.resolve("json-schemes/parity.Owner"))
+        assertThat(symbols).isEqualTo(runtimeSchema("Owner"))
+        assertThat(symbols.at("/properties/id/type").asText()).isEqualTo("string")
+    }
+
+    @Test
+    fun `an explicit JVM getter exposes a value class property to Kapt`() {
+        assertThat(schema("ExposedOwner").at("/properties/id/type").asText()).isEqualTo("string")
+    }
+
+    @Test
     fun `Kotlin boolean properties use the Jackson Kotlin wire name`() {
         val flag = ap.classLoader.loadClass("parity.Flag").getDeclaredConstructor(Boolean::class.java).newInstance(true)
         val serialized = jacksonObjectMapper().valueToTree<JsonNode>(flag)
-        assertThat(serialized.fieldNames().asSequence().toList()).containsExactlyInAnyOrder("isActive", "isReady")
-        assertThat(schema("Flag").path("properties").fieldNames().asSequence().toList()).containsExactlyInAnyOrder("isActive", "isReady")
+        assertThat(serialized.fieldNames().asSequence().toList()).containsExactlyInAnyOrder("isActive", "isReady", "isEnabled", "isVisible")
+        assertThat(schema("Flag").path("properties").fieldNames().asSequence().toList()).containsExactlyInAnyOrder("isActive", "isReady", "isEnabled", "isVisible")
     }
 
     @Test
@@ -750,6 +1127,13 @@ class SchemaParityTest {
     fun `static getters are excluded by every backend`() {
         val properties = schema("StaticGetters").path("properties")
         assertThat(properties.fieldNames().asSequence().toList()).containsExactly("name")
+    }
+
+    @Test
+    fun `public JVM fields require field selection`() {
+        assertThat(schema("PublicField").path("properties").properties().map { it.key }).containsExactly("label")
+        assertThat(schema("IncludedField").path("properties").properties().map { it.key })
+            .containsExactlyInAnyOrder("code", "label")
     }
 
     @Test

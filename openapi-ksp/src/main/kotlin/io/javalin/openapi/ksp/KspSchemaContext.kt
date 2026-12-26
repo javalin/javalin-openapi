@@ -23,15 +23,14 @@ internal class KspSchemaContext(
         Source(annotated, introspector.annotationsOf(annotated))
 
     override fun propertiesOf(type: OpenApiType): List<PropertyProjection> {
-        if (annotationsOf(type).find(OpenApiByFields::class.java)?.get("only")?.asBoolean() == true) {
-            logger.error(
-                "KSP does not support @OpenApiByFields(only = true). " +
-                    "Use APT/Kapt for field-only schema generation, or remove only = true."
-            )
-            return emptyList()
+        val byFields = annotationsOf(type).find(OpenApiByFields::class.java)
+        val unsupported = when {
+            byFields?.get("only")?.asBoolean() == true -> "only = true"
+            byFields?.get("value")?.asString() == "PRIVATE" -> "Visibility.PRIVATE"
+            else -> return super.propertiesOf(type)
         }
-
-        return super.propertiesOf(type)
+        logger.error("KSP does not support @OpenApiByFields($unsupported) on ${type.fullName}. Use APT/Kapt for Java field access.")
+        return emptyList()
     }
 
     override fun reportWarning(message: String, source: AnnotationSet?) {

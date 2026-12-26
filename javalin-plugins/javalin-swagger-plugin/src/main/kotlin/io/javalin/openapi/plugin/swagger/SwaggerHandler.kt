@@ -8,6 +8,8 @@ import io.javalin.router.Endpoint
 import io.javalin.security.Roles
 import io.javalin.security.RouteRole
 import org.intellij.lang.annotations.Language
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets.UTF_8
 
 class SwaggerEndpoint(
     method: HandlerType,
@@ -63,7 +65,10 @@ class SwaggerHandler @JvmOverloads constructor(
             versions
                 .joinToString(separator = ",\n") {
                     when (it) {
-                        is SwaggerVersionMapping.OpenApiLoader -> "{ name: '${it.name}', url: '$publicDocumentationPath?v=${it.name}' }"
+                        is SwaggerVersionMapping.OpenApiLoader -> {
+                            val version = URLEncoder.encode(it.name, UTF_8)
+                            "{ name: '${it.name}', url: '$publicDocumentationPath?v=$version' }"
+                        }
                         is SwaggerVersionMapping.Custom -> "{ name: '${it.name}', url: '${it.url}' }"
                     }
                 }

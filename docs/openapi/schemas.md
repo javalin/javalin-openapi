@@ -68,7 +68,7 @@ By default, properties are resolved from getter methods following JavaBean conve
 - `getName()` -> `name`
 - `isActive()` -> `active`
 
-A Kotlin Boolean property named `isActive` keeps its name.
+A Kotlin Boolean property named `isActive` keeps its name. With Kapt, give value class properties an explicit JVM getter name, for example `@get:JvmName("getId") val id: UserId`.
 
 ### Java Records
 
@@ -76,7 +76,7 @@ Record components are used directly as properties.
 
 ### Field-based Resolution
 
-Use `@OpenApiByFields` to resolve properties from fields instead of getters:
+Use `@OpenApiByFields` to include fields alongside getters:
 
 ```kotlin
 @OpenApiByFields(value = Visibility.PUBLIC)
@@ -88,7 +88,7 @@ class Config {
 
 The `value` parameter controls the minimum field visibility. Use `only = true` to ignore methods entirely.
 
-`only = true` is supported by the APT/Kapt backend. KSP does not expose the Java-style field model needed for this mode yet, so the KSP backend fails the build with a clear error if it sees `@OpenApiByFields(only = true)`.
+Use APT/Kapt for `@OpenApiByFields(only = true)` or `@OpenApiByFields(Visibility.PRIVATE)`. KSP rejects both settings.
 
 ## Property Annotations
 

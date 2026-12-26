@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import io.javalin.openapi.experimental.processor.shared.jsonMapper
 import io.javalin.openapi.schema.OpenApiSchemaBuilder
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 
 class DynamicSchemaGeneratorTest {
@@ -39,6 +40,41 @@ class DynamicSchemaGeneratorTest {
 
     private fun accountProperties(): JsonNode =
         accountSchema().path("properties")
+
+    private fun scoreDocument(minimum: Int? = null): OpenApiSchemaBuilder {
+        val type = schemaContext.introspect(Validated::class.java)
+        val schema = schemaContext.componentSchema(type)
+        if (minimum != null) schema.json.withObject("/properties/score").put("minimum", minimum)
+
+        val original = OpenApiSchemaBuilder()
+        original.addComponentSchema("Validated", schema)
+        val document = OpenApiSchemaBuilder.fromJson(original.toJson())
+        document.path("/score").operation("post") {
+            requestBody {
+                content {
+                    mediaType("application/json") { schema(schemaContext.inlineSchema(Validated::class.java)) }
+                }
+            }
+        }
+        return document
+    }
+
+    @Test
+    fun `reusing a component after a JSON round trip preserves numeric constraints`() {
+        val document = scoreDocument()
+        document.resolveComponentReferences(schemaContext::componentSchema)
+
+        val schema = jsonMapper.readTree(document.toJson()).at("/components/schemas/Validated")
+        assertThat(schema.at("/properties/score/minimum").asInt()).isEqualTo(1)
+    }
+
+    @Test
+    fun `a different numeric constraint is a component collision`() {
+        val document = scoreDocument(minimum = 2)
+        assertThatThrownBy { document.resolveComponentReferences(schemaContext::componentSchema) }
+            .isInstanceOf(IllegalStateException::class.java)
+            .hasMessageContaining("Validated")
+    }
 
     @Test
     fun `discovers component schemas reachable from an account response`() {

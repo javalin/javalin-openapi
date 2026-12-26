@@ -2,6 +2,7 @@ package io.javalin.openapi.schema
 
 import io.javalin.introspection.AnnotationSet
 import io.javalin.introspection.ClassDefinition
+import io.javalin.openapi.JsonSchema
 import io.javalin.openapi.OpenApi
 import io.javalin.openapi.NULL_STRING
 import io.javalin.openapi.OpenApiStatus
@@ -10,13 +11,14 @@ import io.javalin.openapi.experimental.OpenApiType
 import io.javalin.openapi.experimental.SchemaGenerationContext
 import io.javalin.openapi.experimental.processor.generators.ExampleGenerator.toJson
 import io.javalin.openapi.experimental.processor.generators.ResultScheme
-import java.util.Locale
+
+private const val INVALID_FILE_NAME_CHARS = "/\\%?#[]<>\"|{}^`"
+private val PATH_PARAMETER = Regex("[{]([^}]+)}")
 
 class OpenApiSchemaGenerator(
     private val context: SchemaGenerationContext,
     private val title: String,
     private val version: String,
-    private val defaultStatusDescription: (String) -> String? = { OpenApiStatus.reasonPhrase(it) },
 ) {
 
     private fun decode(routes: List<AnnotationSet>): List<OpenApiRouteDefinition> =
@@ -26,10 +28,18 @@ class OpenApiSchemaGenerator(
             }
         }
 
-    fun generateSchema(routes: List<AnnotationSet>): String =
-        newDocument()
-            .apply { addRoutes(decode(routes)) }
-            .toJson()
+    fun generateJsonSchema(
+        name: String,
+        annotations: AnnotationSet,
+        documents: OpenApiDocuments,
+        resolve: () -> OpenApiType,
+    ) {
+        val annotation = annotations.find(JsonSchema::class.java) ?: return
+        if (annotation["generateResource"].asBoolean() == false) return
+
+        val schema = context.typeSchemaGenerator.createTypeSchema(type = resolve(), inlineRefs = true)
+        documents.addJsonSchema(name = name, content = schema.toJsonSchemaString())
+    }
 
     fun generateVersionedSchemas(
         routes: List<AnnotationSet>,
@@ -45,6 +55,10 @@ class OpenApiSchemaGenerator(
 
         for ((version, definitions) in byVersion) {
             val key = version.replace(" ", "-")
+            if (key.any { it.isISOControl() || it in INVALID_FILE_NAME_CHARS }) {
+                context.reportError("Invalid OpenAPI version '$version' for a document filename", definitions.first().source)
+                continue
+            }
             val previous = documents.versionNames.putIfAbsent(key, version)
             if (previous != null && previous != version) {
                 context.reportError("OpenAPI versions '$previous' and '$version' share the filename openapi-$key.json", definitions.first().source)
@@ -68,7 +82,7 @@ class OpenApiSchemaGenerator(
                 continue
             }
 
-            val template = route.formattedPath.replace(Regex("[{][^}]+}"), "{}")
+            val template = route.formattedPath.replace(PATH_PARAMETER, "{}")
             val previous = templates.putIfAbsent(template, route.formattedPath)
             if (previous != null && previous != route.formattedPath) {
                 context.reportError("Conflicting path parameter names: $previous and ${route.formattedPath}", route.source)
@@ -125,13 +139,15 @@ class OpenApiSchemaGenerator(
                         location = location.identifier,
                         schema = createTypeDescriptionWithReferences(parameter.type),
                         description = parameter.description,
-                        required = parameter.required || location == In.PATH,
+                        required = parameter.required,
                         deprecated = parameter.deprecated,
                         allowEmptyValue = parameter.allowEmptyValue,
                         example = parameter.example,
                     )
                 }
             }
+
+            PATH_PARAMETER.findAll(route.formattedPath).forEach { ensurePathParameter(it.groupValues[1]) }
         }
     }
 
@@ -202,34 +218,25 @@ class OpenApiSchemaGenerator(
         COOKIE("cookie"),
     }
 
-    private fun generateOperationId(method: String, route: OpenApiRouteDefinition, pathParamPrefix: String = "By"): String {
+    private fun generateOperationId(method: String, route: OpenApiRouteDefinition): String {
         if (route.operationId != AUTO_GENERATE) {
             return route.operationId
         }
 
-        val path = route.path.split('/').joinToString(separator = "") { pathPart ->
+        val path = route.formattedPath.split('/').joinToString(separator = "") { segment ->
+            val parameter = PATH_PARAMETER.matchEntire(segment)
+            val name = parameter?.groupValues?.get(1) ?: segment
+            val capitalized =
+                name
+                    .split('-')
+                    .joinToString(separator = "") { it.replaceFirstChar(Char::titlecase) }
             when {
-                pathPart.startsWith('{') || pathPart.startsWith('<') -> {
-                    val parameterName =
-                        pathPart
-                            .drop(1)
-                            .dropLast(1)
-                            .split('-')
-                            .joinToString(separator = "") { it.capitalise() }
-                    pathParamPrefix + parameterName
-                }
-                else -> {
-                    pathPart
-                        .split('-')
-                        .joinToString(separator = "") { it.capitalise() }
-                }
+                parameter != null -> "By$capitalized"
+                else -> capitalized
             }
         }
         return method.lowercase() + path
     }
-
-    private fun String.capitalise(): String =
-        replaceFirstChar { it.titlecase(Locale.getDefault()) }
 
     private fun resolveMediaType(content: OpenApiContentDefinition): Pair<String, MediaTypeBuilder.() -> Unit>? {
         val source = content.from
@@ -332,7 +339,7 @@ class OpenApiSchemaGenerator(
 
     private fun descriptionOf(response: OpenApiResponseDefinition): String =
         response.description
-            ?: defaultStatusDescription(response.status)
+            ?: OpenApiStatus.reasonPhrase(response.status)
             ?: ""
 
 }

@@ -78,6 +78,27 @@ class DynamicOpenApiHookTest {
     }
 
     @Test
+    fun `overriding the schema of a discovered path parameter keeps it required`() {
+        val document = openApiDocument { config ->
+            config.registerPlugin(OpenApiPlugin { it.withHook(RegisteredRoutesHook()) })
+            config.routes.addEndpoint(
+                Endpoint.create(HandlerType.GET, "/users/{id}")
+                    .addMetadata(OpenApiMetadata {
+                        parameters {
+                            parameter(name = "id", location = "path") { type("integer") }
+                        }
+                    })
+                    .handler { }
+            )
+        }
+
+        val parameters = document.path("paths").path("/users/{id}").path("get").path("parameters")
+        val id = parameters.single()
+        assertThat(id.at("/schema/type").asText()).isEqualTo("integer")
+        assertThat(id.path("required").asBoolean()).isTrue()
+    }
+
+    @Test
     fun `ignores routes registered by OpenAPI plugins by default`() {
         val document = openApiDocument { config ->
             config.registerPlugin(OpenApiPlugin { it.withHook(RegisteredRoutesHook()) })
@@ -100,9 +121,40 @@ class DynamicOpenApiHookTest {
     }
 
     @Test
+    fun `Swagger links select the generated version including build metadata`(@TempDir resources: File) {
+        val folder = resources.resolve("openapi-plugin").apply { mkdirs() }
+        val version = "1.2.0+build.7"
+        folder.resolve(".index").writeText("openapi-$version.json")
+        folder.resolve("openapi-$version.json").writeText(
+            // language=json
+            """{"paths":{"/release":{"get":{}}}}"""
+        )
+        URLClassLoader(arrayOf(resources.toURI().toURL()), null).use { loader ->
+            val app = Javalin.start { config ->
+                config.jetty.port = 0
+                config.router.contextPath = "/api"
+                config.registerPlugin(OpenApiPlugin { it.withResourceClassLoader(loader) })
+                config.registerPlugin(SwaggerPlugin { it.withResourceClassLoader(loader) })
+            }
+            try {
+                val url = "http://localhost:${app.port()}"
+                val page = Unirest.get("$url/api/swagger").asString().body
+                val link = page.substringAfter("name: '$version', url: '").substringBefore("'")
+                assertThat(link).startsWith("/api/openapi?v=")
+                val response = Unirest.get(url + link).asString()
+                assertThat(response.status).isEqualTo(200)
+                assertThat(jsonMapper.readTree(response.body).path("paths").has("/release")).isTrue()
+            } finally {
+                app.stop()
+            }
+        }
+    }
+
+    @Test
     fun `custom asset mounts serve the scripts linked by both documentation pages`() {
         val app = Javalin.start { config ->
             config.jetty.port = 0
+            config.router.contextPath = "/api"
             config.registerPlugin(SwaggerPlugin { it.withWebJarPath("/assets/swagger/") })
             config.registerPlugin(ReDocPlugin { it.withWebJarPath("/assets/redoc") })
         }
@@ -110,11 +162,11 @@ class DynamicOpenApiHookTest {
         try {
             val url = "http://localhost:${app.port()}"
             for (page in listOf("swagger", "redoc")) {
-                val html = Unirest.get("$url/$page").asString().body
+                val html = Unirest.get("$url/api/$page").asString().body
                 val scripts = Regex("<script src=\"([^\"]+)\"").findAll(html).map { it.groupValues[1] }.toList()
                 assertThat(scripts).isNotEmpty()
                 for (script in scripts) {
-                    assertThat(script).startsWith("/assets/$page/")
+                    assertThat(script).startsWith("/api/assets/$page/")
                     assertThat(Unirest.get(url + script).asString().status).isEqualTo(200)
                 }
             }

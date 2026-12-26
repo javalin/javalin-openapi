@@ -2,8 +2,12 @@ package io.javalin.openapi.processor
 
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.Path
 import javax.annotation.processing.ProcessingEnvironment
 import javax.annotation.processing.Processor
 import javax.tools.Diagnostic
@@ -131,18 +135,27 @@ internal class ProcessorDiagnosticsTest {
             .contains("OpenApi | Generating schema for Renamed")
     }
 
-    @Test
-    fun should_reject_colliding_version_names() {
+    @ParameterizedTest
+    @CsvSource("internal beta, internal-beta, share the filename", "default, bad%, Invalid OpenAPI version")
+    fun should_preserve_previous_output_on_invalid_versions(first: String, second: String, message: String, @TempDir output: Path) {
+        compile("""@io.javalin.openapi.OpenApi(path="/original") class Routes {}""", output = output)
+        val document = output.resolve("openapi-plugin/openapi-default.json")
+        val original = Files.readString(document)
+
         val diagnostics = compile(
             """
             import io.javalin.openapi.OpenApi;
-            @OpenApi(path="/a", versions="internal beta")
-            @OpenApi(path="/b", versions="internal-beta")
+            @OpenApi(path="/a", versions="$first")
+            @OpenApi(path="/b", versions="$second")
             class Routes {}
             """.trimIndent(),
+            output = output,
             success = false,
         )
-        assertThat(diagnostics.any { it.getMessage(null).contains("share the filename") }).isTrue()
+
+        assertThat(diagnostics.any { it.getMessage(null).contains(message) }).isTrue()
+        assertThat(Files.readString(document)).isEqualTo(original)
+        assertThat(Files.readString(output.resolve("openapi-plugin/.index"))).isEqualTo("openapi-default.json")
     }
 
     @Test
@@ -180,10 +193,10 @@ internal class ProcessorDiagnosticsTest {
         sourceCode: String,
         processor: Processor = OpenApiAnnotationProcessor(),
         success: Boolean = true,
+        output: Path = Files.createTempDirectory("openapi-processor"),
     ): List<Diagnostic<out JavaFileObject>> {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A JDK is required (no system Java compiler)" }
         val diagnostics = DiagnosticCollector<JavaFileObject>()
-        val output = Files.createTempDirectory("openapi-processor")
         val source = object : SimpleJavaFileObject(URI.create("string:///app/TestRoute.java"), JavaFileObject.Kind.SOURCE) {
             override fun getCharContent(ignoreEncodingErrors: Boolean): CharSequence = sourceCode
         }

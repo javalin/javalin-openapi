@@ -4,10 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.javalin.introspection.Accessor
-import io.javalin.introspection.AnnotationValue
+import io.javalin.introspection.AnnotationProjection
 import io.javalin.introspection.AnnotationSet
+import io.javalin.introspection.AnnotationValue
 import io.javalin.introspection.ClassDefinition as RawType
 import io.javalin.introspection.MemberVisibility
+import io.javalin.introspection.PropertyProjection
 import io.javalin.openapi.*
 import io.javalin.openapi.experimental.*
 import io.javalin.openapi.experimental.processor.generators.ExampleGenerator.toJson
@@ -18,11 +20,14 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
     private val activeTypes = mutableMapOf<OpenApiType, ObjectNode>()
     private var nextInlineAnchor = 0
 
-    private fun AnnotationSet.definedBy(): OpenApiType? =
-        find(OpenApiPropertyType::class.java)
-            ?.get("definedBy")
-            ?.asClassDefinition()
-            ?.let(context::toOpenApiType)
+    private fun OpenApiType.definedBy(annotations: AnnotationSet): OpenApiType? {
+        val explicit = annotations.find(OpenApiPropertyType::class.java)?.get("definedBy")?.asClassDefinition()
+        if (explicit != null) return context.toOpenApiType(explicit)
+        if (fullName in context.simpleTypeMappings || !annotations.contains(JvmInline::class.java)) return null
+
+        val underlying = context.propertiesOf(this).firstOrNull { it.accessor == Accessor.FIELD } ?: return null
+        return context.toOpenApiType(underlying.type)
+    }
 
     fun createTypeSchema(
         type: OpenApiType,
@@ -43,11 +48,19 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
             }
         }
 
+        if (type.structureType != StructureType.DEFAULT || type.fullName in context.simpleTypeMappings) {
+            return createEmbeddedTypeDescription(
+                type = type,
+                inlineRefs = inlineRefs,
+                requiresNonNulls = requireNonNullsByDefault,
+            )
+        }
+
         context.reportDebug("OpenApi | Generating schema for ${type.fullName}")
 
         val annotations = context.annotationsOf(type)
         val isEnum = context.isEnum(type)
-        val definedBy = annotations.definedBy()
+        val definedBy = type.definedBy(annotations)
 
         if (definedBy != null && !isEnum) {
             return createTypeSchema(
@@ -159,7 +172,7 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
         extra: Map<String, Any?> = emptyMap(),
         nullable: Boolean = false,
     ): ResultScheme {
-        val definedBy = context.annotationsOf(type).definedBy()
+        val definedBy = type.definedBy(context.annotationsOf(type))
 
         if (definedBy != null && !context.isEnum(type)) {
             return createEmbeddedTypeDescription(
@@ -185,8 +198,12 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
             composition = composition,
             extra = extra,
         )
-        val handled = context.embeddedTypeProcessors.any { processor ->
-            processor.process(processorContext)
+        val container = type.structureType != StructureType.DEFAULT
+        if (container) activeTypes[type] = scheme
+        val handled = try {
+            context.embeddedTypeProcessors.any { it.process(processorContext) }
+        } finally {
+            if (container) activeTypes.remove(type)
         }
 
         if (!handled) {
@@ -264,7 +281,12 @@ class TypeSchemaGenerator(val context: SchemaGenerationContext) {
         requiresNonNulls: Boolean,
     ) {
         val simpleType = context.simpleTypeMappings[type.fullName]
-        val target = activeTypes.keys.firstOrNull { type.expands(it) } ?: type
+        val target = activeTypes.keys.firstOrNull { parent ->
+            when (parent.structureType) {
+                StructureType.DEFAULT -> type.expands(parent)
+                else -> type.fullName == parent.fullName
+            }
+        } ?: type
         when {
             simpleType != null -> {
                 scheme.put("type", simpleType.type)
@@ -295,64 +317,80 @@ internal fun SchemaGenerationContext.findAllProperties(type: OpenApiType, requir
     val byFieldsVisibility = byFields?.get("value")?.asString()?.let { Visibility.valueOf(it) }
     val namingStrategy = annotations.namingStrategy()
 
-    val declaredProperties = mutableListOf<Property>()
+    val members =
+        propertiesOf(type)
+            .filter { property ->
+                when {
+                    property.transient || !acceptsProperty(type, property) -> false
+                    property.accessor == Accessor.FIELD && byFields == null -> false
+                    property.accessor == Accessor.GETTER && byFieldsOnly -> false
+                    byFieldsVisibility == null -> true
+                    else -> byFieldsVisibility.priority <= property.visibility.toOpenApi().priority
+                }
+            }
+            .groupBy { it.name }
 
-    for (property in propertiesOf(type)) {
-        if (!acceptsProperty(type, property)) continue
+    val readers = members.values.flatMap { candidates ->
+        val getters = candidates.filterNot { it.accessor == Accessor.FIELD }
+        getters.ifEmpty { candidates.take(1) }
+    }
 
-        when (property.accessor) {
-            Accessor.FIELD -> if (byFields == null) continue
-            Accessor.GETTER -> if (byFieldsOnly) continue
-            Accessor.RECORD_COMPONENT -> {}
+    val declaredProperties = readers.mapNotNull { property ->
+        val name = property.name
+        val field = members.getValue(name).firstOrNull { it.accessor == Accessor.FIELD }
+        val metadata = when {
+            field != null && property.accessor == Accessor.GETTER ->
+                PropertyAnnotations(getter = property.annotations, field = field.annotations)
+            else -> property.annotations
         }
-        if (byFieldsVisibility != null && byFieldsVisibility.priority > property.visibility.toOpenApi().priority) continue
-        if (property.annotations.contains(OpenApiIgnore::class.java) || property.transient) continue
 
-        val customName = property.annotations.find(OpenApiName::class.java)?.get("value")?.asString()
-        val name = customName ?: property.name
+        if (metadata.contains(OpenApiIgnore::class.java)) return@mapNotNull null
+
+        val customName = metadata.find(OpenApiName::class.java)?.get("value")?.asString()
         val finalName = when {
-            customName == null && namingStrategy != null -> translatePropertyName(namingStrategy, name)
+            customName != null -> customName
+            namingStrategy != null -> translatePropertyName(namingStrategy, name)
             else -> name
         }
-
-        val propertyType = property.annotations.find(OpenApiPropertyType::class.java)
+        val propertyType = metadata.find(OpenApiPropertyType::class.java)
         val nullability = propertyType?.get("nullability")?.asString()
         val redirect = propertyType?.get("definedBy")?.asClassDefinition()
 
         val isNotNull = when {
             nullability == Nullability.NOT_NULL.name -> true
             nullability == Nullability.NULLABLE.name -> false
-            property.annotations.contains("NotNull") -> true
+            metadata.contains("NotNull") -> true
             redirect?.primitiveName != null -> true
             redirect != null && property.type.primitiveName != null -> false
             else -> property.nullable == false
         }
-        val required = property.annotations.contains(OpenApiRequired::class.java) || (requireNonNulls && isNotNull)
+        val required = when {
+            metadata.contains(OpenApiRequired::class.java) -> true
+            !requireNonNulls -> false
+            else -> isNotNull || type.extra.any { it.name == finalName }
+        }
 
-        val explicitNullable = property.annotations.find(OpenApiNullable::class.java)?.get("nullable")?.asBoolean()
+        val explicitNullable = metadata.find(OpenApiNullable::class.java)?.get("nullable")?.asBoolean()
         val isExplicitlyNullable = when {
             explicitNullable != null -> explicitNullable
             nullability == Nullability.NULLABLE.name -> true
             nullability == Nullability.NOT_NULL.name -> false
-            else -> property.nullable == true || property.annotations.contains("Nullable")
+            else -> property.nullable == true || metadata.contains("Nullable")
         }
 
-        declaredProperties.add(
-            Property(
-                name = finalName,
-                type = toOpenApiType(redirect ?: property.type),
-                composition = findCompositionInElement(this, property.annotations),
-                required = required,
-                nullable = isExplicitlyNullable,
-                extra = property.annotations.findExtra(),
-            )
+        Property(
+            name = finalName,
+            type = toOpenApiType(redirect ?: property.type),
+            composition = findCompositionInElement(this, metadata),
+            required = required,
+            nullable = isExplicitlyNullable,
+            extra = metadata.findExtra(),
         )
     }
 
     val customProperties =
         type
             .extra
-            .filterNot { extra -> declaredProperties.any { it.name == extra.name } }
             .map { extraProperty ->
                 Property(
                     name = extraProperty.name,
@@ -360,11 +398,25 @@ internal fun SchemaGenerationContext.findAllProperties(type: OpenApiType, requir
                     required = requireNonNulls,
                 )
             }
-    val properties = declaredProperties.distinctBy { it.name } + customProperties
+    val properties = (declaredProperties + customProperties).distinctBy { it.name }
 
     reportDebug("OpenApi | Resolved ${properties.size} properties for ${type.fullName}: ${properties.joinToString { it.name }}")
 
     return properties
+}
+
+private class PropertyAnnotations(private val getter: AnnotationSet, private val field: AnnotationSet) : AnnotationSet {
+    override fun find(type: Class<out Annotation>): AnnotationProjection? =
+        getter.find(type) ?: field.find(type)
+
+    override fun contains(simpleName: String): Boolean =
+        getter.contains(simpleName) || field.contains(simpleName)
+
+    override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> =
+        field.findAll(type) + getter.findAll(type)
+
+    override fun all(): List<AnnotationProjection> =
+        field.all() + getter.all()
 }
 
 private fun AnnotationSet.namingStrategy(): OpenApiNamingStrategy? =

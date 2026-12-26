@@ -42,51 +42,51 @@ class OpenApiSymbolProcessorTest {
         assertThat(doc.path("properties").path("size").path("format").asText()).isEqualTo("int32")
     }
 
+    class ClasspathUser(val id: String, val age: Int, val tags: List<String>)
+
     @Test
-    fun `writes an openapi document for an OpenApi route via the shared generator`() {
+    fun `standalone schemas inline nested types while route responses reference components`() {
         val compilation = compileWithKsp(
             SourceFile.kotlin(
                 "Routes.kt",
                 """
                 package app
-                import io.javalin.openapi.HttpMethod
-                import io.javalin.openapi.OpenApiStatus
-                import io.javalin.openapi.OpenApi
-                import io.javalin.openapi.OpenApiContent
-                import io.javalin.openapi.OpenApiResponse
+                import io.javalin.openapi.*
 
-                class Account(val id: String, val age: Int)
+                class Address(val city: String)
 
-                class Routes {
-                    @OpenApi(
-                        path = "/account",
-                        methods = [HttpMethod.GET],
-                        responses = [OpenApiResponse(status = OpenApiStatus.OK, content = [OpenApiContent(from = Account::class)])]
-                    )
-                    fun getAccount() {}
-                }
+                @JsonSchema
+                class Account(val id: String, val age: Int, val address: Address)
+
+                @OpenApi(
+                    path = "/account",
+                    responses = [OpenApiResponse(status = "200", content = [OpenApiContent(Account::class)])]
+                )
+                fun getAccount() {}
                 """.trimIndent()
             )
         )
 
-        val doc = compilation.generatedJson("openapi-default.json")
-        assertThat(doc.path("openapi").asText()).isEqualTo("3.1.0")
+        val address = compilation.generatedJson("app.Account").at("/properties/address")
+        assertThat(address.path("type").asText()).isEqualTo("object")
+        assertThat(address.at("/properties/city/type").asText()).isEqualTo("string")
+        assertThat(address.path("required").map { it.asText() }).containsExactly("city")
 
-        val operation = doc.path("paths").path("/account").path("get")
-        assertThat(operation.isMissingNode).isFalse()
+        val document = compilation.generatedJson("openapi-default.json")
+        assertThat(document.path("openapi").asText()).isEqualTo("3.1.0")
+        val response = document.at("/paths/~1account/get/responses/200")
+        assertThat(response.path("description").asText()).isEqualTo("OK")
+        assertThat(response.at($$"/content/application~1json/schema/$ref").asText()).isEqualTo("#/components/schemas/Account")
 
-        assertThat(operation.path("responses").path("200").path("description").asText()).isEqualTo("OK")
-
-        val schemaRef = operation.path("responses").path("200").path("content").path("application/json").path("schema").path("\$ref").asText()
-        assertThat(schemaRef).isEqualTo("#/components/schemas/Account")
-
-        val account = doc.path("components").path("schemas").path("Account")
+        val account = document.at("/components/schemas/Account")
         assertThat(account.path("type").asText()).isEqualTo("object")
         assertThat(account.at("/properties/id/type").asText()).isEqualTo("string")
         assertThat(account.at("/properties/age/type").asText()).isEqualTo("integer")
+        val reference = account.at("/properties/address")
+        assertThat(reference.path($$"$ref").asText()).isEqualTo("#/components/schemas/Address")
+        assertThat(reference.has("properties")).isFalse()
+        assertThat(document.at("/components/schemas/Address/properties/city/type").asText()).isEqualTo("string")
     }
-
-    class ClasspathUser(val id: String, val age: Int, val tags: List<String>)
 
     @Test
     fun `resolves component properties from a precompiled Kotlin class`() {
@@ -260,47 +260,6 @@ class OpenApiSymbolProcessorTest {
     }
 
     @Test
-    fun `does not leak inlined sub-schemas from the JsonSchema pass into OpenApi refs`() {
-        val compilation = compileWithKsp(
-            SourceFile.kotlin(
-                "Shared.kt",
-                """
-                package app
-                import io.javalin.openapi.HttpMethod
-                import io.javalin.openapi.JsonSchema
-                import io.javalin.openapi.OpenApi
-                import io.javalin.openapi.OpenApiContent
-                import io.javalin.openapi.OpenApiResponse
-                import io.javalin.openapi.OpenApiStatus
-
-                data class Address(val city: String)
-
-                @JsonSchema
-                class Profile(val address: Address)
-
-                data class Account(val address: Address)
-
-                class Routes {
-                    @OpenApi(
-                        path = "/account",
-                        methods = [HttpMethod.GET],
-                        responses = [OpenApiResponse(status = OpenApiStatus.OK, content = [OpenApiContent(from = Account::class)])]
-                    )
-                    fun getAccount() {}
-                }
-                """.trimIndent()
-            )
-        )
-
-        val schemas = compilation.generatedJson("openapi-default.json").path("components").path("schemas")
-        val addressProperty = schemas.path("Account").path("properties").path("address")
-
-        assertThat(addressProperty.path("\$ref").asText()).isEqualTo("#/components/schemas/Address")
-        assertThat(addressProperty.has("properties")).isFalse()
-        assertThat(schemas.path("Address").path("properties").path("city").path("type").asText()).isEqualTo("string")
-    }
-
-    @Test
     fun `fails loudly for OpenApiByFields only true`() {
         val (_, result) = compileRaw(
             SourceFile.kotlin(
@@ -319,6 +278,26 @@ class OpenApiSymbolProcessorTest {
 
         assertThat(result.exitCode).isEqualTo(KotlinCompilation.ExitCode.COMPILATION_ERROR)
         assertThat(result.messages).contains("KSP does not support @OpenApiByFields(only = true)")
+    }
+
+    @Test
+    fun `rejects private field selection instead of omitting private properties`() {
+        val (_, result) = compileRaw(
+            SourceFile.kotlin(
+                "Account.kt",
+                """
+                package app
+                import io.javalin.openapi.*
+
+                @JsonSchema
+                @OpenApiByFields(Visibility.PRIVATE)
+                class Account(private val id: String)
+                """.trimIndent()
+            )
+        )
+
+        assertThat(result.exitCode).isEqualTo(KotlinCompilation.ExitCode.COMPILATION_ERROR)
+        assertThat(result.messages).contains("KSP does not support @OpenApiByFields(Visibility.PRIVATE) on app.Account")
     }
 
     @Test
@@ -521,29 +500,6 @@ class OpenApiSymbolProcessorTest {
 
         val generatedNames = compilation.kspSourcesDir.walkTopDown().map { it.name }.toList()
         assertThat(generatedNames).doesNotContain("app.DisabledSchema", "app.DisabledCollection")
-    }
-
-    @Test
-    fun `inlines nested types in standalone JsonSchema resources`() {
-        val compilation = compileWithKsp(
-            SourceFile.kotlin(
-                "NestedSchema.kt",
-                """
-                package app
-                import io.javalin.openapi.JsonSchema
-
-                class NestedChild(val value: String)
-
-                @JsonSchema
-                class NestedSchema(val child: NestedChild)
-                """.trimIndent()
-            )
-        )
-
-        val child = compilation.generatedJson("app.NestedSchema").path("properties").path("child")
-        assertThat(child.path("type").asText()).isEqualTo("object")
-        assertThat(child.path("properties").path("value").path("type").asText()).isEqualTo("string")
-        assertThat(child.path("required").map { it.asText() }).containsExactly("value")
     }
 
     @Test

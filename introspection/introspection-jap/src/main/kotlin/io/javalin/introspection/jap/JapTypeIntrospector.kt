@@ -12,12 +12,12 @@ import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.MemberVisibility
 import io.javalin.introspection.PropertyProjection
 import io.javalin.introspection.StructureType
+import io.javalin.introspection.StructureType.ARRAY
 import io.javalin.introspection.StructureType.DEFAULT
 import io.javalin.introspection.StructureType.DICTIONARY
 import io.javalin.introspection.isGetterName
 import io.javalin.introspection.propertyName
 import io.javalin.introspection.repeatedAnnotations
-import java.lang.annotation.Inherited
 import javax.annotation.processing.RoundEnvironment
 import javax.lang.model.element.AnnotationMirror
 import javax.lang.model.element.AnnotationValue
@@ -51,7 +51,7 @@ class JapTypeIntrospector(
     }
 
     fun annotationsOf(element: Element): AnnotationSet =
-        AnnotationsView(listOf(element), includeInherited = element is TypeElement)
+        AnnotationsView(listOf(element))
 
     @OptIn(InternalIntrospectionApi::class)
     override fun typesAnnotatedWith(annotationType: Class<out Annotation>, assignableTo: ClassDefinition?): List<ClassDefinition> {
@@ -60,14 +60,14 @@ class JapTypeIntrospector(
         return roundEnv.getElementsAnnotatedWith(annotationType)
             .filterIsInstance<TypeElement>()
             .filter { target == null || types.isAssignable(it.asType(), target) }
-            .map { resolve(it.asType()) }
+            .map { resolve(types.erasure(it.asType())) }
     }
 
-    private fun resolve(mirror: TypeMirror, visiting: Set<Element> = emptySet()): ClassDefinition =
+    private fun resolve(mirror: TypeMirror, visiting: List<TypeMirror> = emptyList()): ClassDefinition =
         when (mirror) {
             is TypeVariable -> when {
-                mirror.asElement() in visiting -> resolve(objectMirror())
-                else -> resolve(mirror.upperBound, visiting = visiting + mirror.asElement())
+                visiting.any { types.isSameType(it, mirror) } -> resolve(objectMirror())
+                else -> resolve(mirror.upperBound, visiting = visiting + mirror)
             }
             is WildcardType -> resolve(mirror.extendsBound ?: objectMirror(), visiting = visiting)
             is ArrayType -> ArrayDefinition(
@@ -89,19 +89,30 @@ class JapTypeIntrospector(
                             .firstOrNull { types.isAssignable(types.erasure(it), target) } ?: break
                     }
                     val arguments = (current as DeclaredType).typeArguments
-                    return resolve(arguments.getOrElse(index) { objectMirror() }, visiting = visiting)
+                    val argument = arguments.getOrElse(index) { objectMirror() }
+                    return resolve(argument, visiting = visiting + mirror)
                 }
 
+                fun TypeMirror.depth(): Int =
+                    when (this) {
+                        is DeclaredType -> 1 + (typeArguments.maxOfOrNull { it.depth() } ?: 0)
+                        is WildcardType -> extendsBound?.depth() ?: 0
+                        is ArrayType -> 1 + componentType.depth()
+                        else -> 0
+                    }
+
+                val parent = visiting.lastOrNull { it is DeclaredType && it.asElement() == mirror.asElement() }
                 when {
+                    parent != null && mirror.depth() >= parent.depth() -> Definition(mirror)
                     types.isAssignable(erasure, erasureOf("java.util.Map")) -> Definition(
                         mirror = mirror,
                         generics = listOf(argument(0, "java.util.Map"), argument(1, "java.util.Map")),
                         structureType = DICTIONARY,
                     )
-                    types.isAssignable(erasure, erasureOf("java.util.Collection")) -> ArrayDefinition(
-                        item = argument(0, "java.util.Collection"),
-                        source = mirror,
-                        fullName = erasure.toString(),
+                    types.isAssignable(erasure, erasureOf("java.util.Collection")) -> Definition(
+                        mirror = mirror,
+                        generics = listOf(argument(0, "java.util.Collection")),
+                        structureType = ARRAY,
                     )
                     else -> Definition(
                         mirror = mirror,
@@ -176,10 +187,7 @@ class JapTypeIntrospector(
                 .orEmpty()
 
         override fun getAnnotations(): AnnotationSet =
-            AnnotationsView(
-                sources = listOf(element),
-                includeInherited = true,
-            )
+            annotationsOf(element)
 
         override fun getProperties(): List<PropertyProjection> {
             val recordProperties = element.recordComponents.map { component ->
@@ -243,11 +251,13 @@ class JapTypeIntrospector(
         private fun returnTypeOf(getter: ExecutableElement): TypeMirror =
             (types.asMemberOf(receiver, getter) as ExecutableType).returnType
 
-        private fun ExecutableElement.propertyName(): String =
-            propertyName(
+        private fun ExecutableElement.propertyName(): String {
+            val isBoolean = returnType.kind == TypeKind.BOOLEAN || types.isSameType(returnType, erasureOf("java.lang.Boolean"))
+            return propertyName(
                 getterName = simpleName.toString(),
-                kotlinBoolean = returnType.kind == TypeKind.BOOLEAN && enclosingElement.getAnnotation(Metadata::class.java) != null,
+                kotlinBoolean = isBoolean && enclosingElement.getAnnotation(Metadata::class.java) != null,
             )
+        }
 
         private fun ExecutableElement.isGetter(): Boolean =
             when {
@@ -272,55 +282,26 @@ class JapTypeIntrospector(
             }
     }
 
-    private inner class AnnotationsView(
-        private val sources: List<Element>,
-        private val includeInherited: Boolean = false,
-    ) : AnnotationSet {
+    private inner class AnnotationsView(sources: List<Element>) : AnnotationSet {
 
-        private fun mirrors(source: Element): List<AnnotationMirror> {
-            if (!includeInherited) {
-                return source.annotationMirrors
-            }
-
-            val superclass = (source as? TypeElement)?.superclass
-            val inherited =
-                generateSequence(superclass) { mirror -> (types.asElement(mirror) as? TypeElement)?.superclass }
-                    .mapNotNull { types.asElement(it) as? TypeElement }
-                    .takeWhile { it.qualifiedName.toString() != Any::class.java.name }
-                    .flatMap { supertype ->
-                        supertype
-                            .annotationMirrors
-                            .filter { it.annotationType.asElement().hasAnnotation(Inherited::class.java) }
-                    }
-                    .toList()
-
-            return source.annotationMirrors + inherited
-        }
+        private val mirrors = sources.flatMap(elements::getAllAnnotationMirrors)
 
         override fun contains(simpleName: String): Boolean =
-            sources.any { source ->
-                mirrors(source).any {
-                    it.annotationType.asElement().simpleName.contentEquals(simpleName)
-                }
-            }
+            mirrors.any { it.annotationType.asElement().simpleName.contentEquals(simpleName) }
 
         override fun find(type: Class<out Annotation>): AnnotationProjection? =
-            sources
-                .firstNotNullOfOrNull { source -> mirrors(source).firstOrNull { it.named(type) } }
-                ?.let { JapAnnotationProjection(it) }
+            mirrors.firstOrNull { it.named(type) }?.let { JapAnnotationProjection(it) }
 
         override fun findAll(type: Class<out Annotation>): List<AnnotationProjection> {
             val direct =
-                sources
-                    .flatMap { mirrors(it) }
+                mirrors
                     .filter { it.named(type) }
                     .map { JapAnnotationProjection(it) }
             return direct + repeatedAnnotations(type)
         }
 
         override fun all(): List<AnnotationProjection> =
-            sources
-                .flatMap { mirrors(it) }
+            mirrors
                 .distinctBy { it.annotationType.asElement() }
                 .map { JapAnnotationProjection(it) }
 
@@ -331,9 +312,6 @@ class JapTypeIntrospector(
 
         private fun AnnotationMirror.named(type: Class<out Annotation>): Boolean =
             named(type.name) || type.canonicalName?.let { named(it) } == true
-
-        private fun Element.hasAnnotation(type: Class<out Annotation>): Boolean =
-            annotationMirrors.any { it.named(type) }
 
     }
 

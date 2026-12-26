@@ -1,6 +1,5 @@
 package io.javalin.openapi.experimental
 
-import com.sun.source.util.TreePath
 import com.sun.source.util.Trees
 import io.javalin.introspection.AnnotationSet
 import io.javalin.introspection.InternalIntrospectionApi
@@ -37,7 +36,8 @@ class AnnotationProcessorContext(
         elements = env.elementUtils,
     ) { roundEnv }
 
-    internal val locations = mutableMapOf<Element, TreePath>()
+    internal var hasErrors = false
+        private set
 
     private class Source(val element: Element, annotations: AnnotationSet) : AnnotationSet by annotations
 
@@ -46,7 +46,7 @@ class AnnotationProcessorContext(
 
     private fun report(kind: Kind, message: String, source: AnnotationSet?) {
         val element = (source as? Source)?.element
-        val path = locations[element]
+        val path = element?.let { trees?.getPath(it) }
         when {
             path != null && trees != null -> trees.printMessage(kind, message, path.leaf, path.compilationUnit)
             else -> env.messager.printMessage(kind, message, element)
@@ -58,6 +58,7 @@ class AnnotationProcessorContext(
     }
 
     override fun reportError(message: String, source: AnnotationSet?) {
+        this.hasErrors = true
         report(ERROR, message, source)
     }
 

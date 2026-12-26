@@ -9,6 +9,14 @@ This page covers the Javalin integration. If you're using a different framework 
 - Java 17+
 - Javalin 7.x
 
+## Upgrading from 7.3.0
+
+- Upgrade the OpenAPI processor and plugins together. Mixing plugin versions can cause startup failures.
+- Run a clean build after upgrading the annotation processor. For direct `javac` builds, use the same processor options for every batch. With `-proc:only`, pass all sources together.
+- When using `javac -Xlint:processing -Werror`, prefer processor discovery. If you list processors explicitly, include both `io.javalin.openapi.processor.OpenApiAnnotationProcessor` and `io.javalin.openapi.processor.OpenApiAnnotationClaimer`.
+- Use the same path parameter name for every method on a route. For example, `GET /items/{id}` and `POST /items/{number}` now fail compilation. Use `/items/{id}` for both.
+- Generic schemas now include their type arguments in the component name. For `Page<User>`, update manual references from `#/components/schemas/Page` to `#/components/schemas/Page_User` and regenerate clients.
+
 ## Installation
 
 ::: code-group
@@ -67,23 +75,27 @@ ksp {
 ```
 
 ```xml [Maven (Java)]
+<properties>
+    <javalin.openapi.version>7.3.1-RC.1</javalin.openapi.version>
+</properties>
+
 <dependencies>
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-openapi-plugin</artifactId>
-        <version>7.3.1-RC.1</version>
+        <version>${javalin.openapi.version}</version>
     </dependency>
     <!-- Optional: Swagger UI -->
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-swagger-plugin</artifactId>
-        <version>7.3.1-RC.1</version>
+        <version>${javalin.openapi.version}</version>
     </dependency>
     <!-- Optional: ReDoc -->
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-redoc-plugin</artifactId>
-        <version>7.3.1-RC.1</version>
+        <version>${javalin.openapi.version}</version>
     </dependency>
 </dependencies>
 
@@ -97,7 +109,7 @@ ksp {
                     <path>
                         <groupId>io.javalin.community.openapi</groupId>
                         <artifactId>openapi-annotation-processor</artifactId>
-                        <version>7.3.1-RC.1</version>
+                        <version>${javalin.openapi.version}</version>
                     </path>
                 </annotationProcessorPaths>
             </configuration>
@@ -109,6 +121,7 @@ ksp {
 ```xml [Maven (Kotlin)]
 <properties>
     <kotlin.version>2.1.0</kotlin.version>
+    <javalin.openapi.version>7.3.1-RC.1</javalin.openapi.version>
 </properties>
 
 <dependencies>
@@ -120,19 +133,19 @@ ksp {
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-openapi-plugin</artifactId>
-        <version>7.3.1-RC.1</version>
+        <version>${javalin.openapi.version}</version>
     </dependency>
     <!-- Optional: Swagger UI -->
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-swagger-plugin</artifactId>
-        <version>7.3.1-RC.1</version>
+        <version>${javalin.openapi.version}</version>
     </dependency>
     <!-- Optional: ReDoc -->
     <dependency>
         <groupId>io.javalin.community.openapi</groupId>
         <artifactId>javalin-redoc-plugin</artifactId>
-        <version>7.3.1-RC.1</version>
+        <version>${javalin.openapi.version}</version>
     </dependency>
 </dependencies>
 
@@ -158,7 +171,7 @@ ksp {
                             <annotationProcessorPath>
                                 <groupId>io.javalin.community.openapi</groupId>
                                 <artifactId>openapi-annotation-processor</artifactId>
-                                <version>7.3.1-RC.1</version>
+                                <version>${javalin.openapi.version}</version>
                             </annotationProcessorPath>
                         </annotationProcessorPaths>
                     </configuration>
@@ -186,12 +199,12 @@ The same generation engine runs on three backends - pick the one that matches yo
 |-----------------------------|--------------------------------|---------------|--------------------------------------------|
 | APT (`annotationProcessor`) | `openapi-annotation-processor` | Java          | Java projects, or Kotlin via `kapt`        |
 | Kapt (`kapt`)               | `openapi-annotation-processor` | Java + Kotlin | Mixed Java/Kotlin projects                 |
-| KSP (`ksp`)                 | `openapi-ksp` *(experimental)* | Kotlin only   | Kotlin-only projects wanting faster builds |
+| KSP (`ksp`)                 | `openapi-ksp` *(experimental)* | Kotlin        | Kotlin-only projects wanting faster builds |
 
 All three emit the same `openapi-plugin/openapi-*.json` resource format that the `OpenApiPlugin` serves. APT/Kapt remain the reference backends; KSP is experimental and has the limitations listed below.
 
 ::: warning KSP limitations
-KSP processes **Kotlin sources only** - `@OpenApi`/`@JsonSchema` on Java types are not picked up (use APT/Kapt for those). The Groovy [scripting configuration](../advanced/scripting) (custom type mappings, property filters, custom type processors) and parser validation are currently APT/Kapt-only. `@OpenApiByFields(only = true)` is also APT/Kapt-only; the KSP backend fails the build with a clear error instead of generating an empty schema.
+KSP can also discover annotated Java sources in the same compilation. Use APT/Kapt for Java or mixed projects. The Groovy [scripting configuration](../advanced/scripting) (custom type mappings, property filters, custom type processors) and parser validation are currently APT/Kapt-only. For [private or field-only schemas](../openapi/schemas#field-based-resolution), use APT/Kapt.
 :::
 
 ## Register the Plugin

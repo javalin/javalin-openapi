@@ -10,6 +10,7 @@ import io.javalin.introspection.FLUENT_ACCESSOR_ANNOTATION
 import io.javalin.introspection.InternalIntrospectionApi
 import io.javalin.introspection.PropertyProjection
 import io.javalin.introspection.StructureType
+import io.javalin.introspection.StructureType.ARRAY
 import io.javalin.introspection.StructureType.DEFAULT
 import io.javalin.introspection.StructureType.DICTIONARY
 import io.javalin.introspection.TypeIntrospector
@@ -40,7 +41,7 @@ private typealias Bindings = Map<TypeVariable<*>, ClassDefinition>
 private fun reflect(
     type: Type,
     bindings: Bindings = emptyMap(),
-    visiting: Set<TypeVariable<*>> = emptySet(),
+    visiting: Set<Type> = emptySet(),
 ): ClassDefinition {
     fun resolve(argument: Type): ClassDefinition =
         reflect(type = argument, bindings = bindings, visiting = visiting)
@@ -59,17 +60,24 @@ private fun reflect(
         is ParameterizedType -> declared(
             erasure = type.rawType as Class<*>,
             arguments = type.actualTypeArguments.map(::resolve),
+            visiting = visiting,
         )
         is Class<*> -> when {
             type.isArray -> ArrayDefinition(item = resolve(type.componentType), source = type)
             type.isPrimitive -> ReflectionClassDefinition(erasure = type.kotlin.javaObjectType, sourceType = type)
-            else -> declared(type)
+            else -> declared(erasure = type, visiting = visiting)
         }
         else -> resolve(Any::class.java)
     }
 }
 
-private fun declared(erasure: Class<*>, arguments: List<ClassDefinition> = emptyList()): ClassDefinition {
+private fun declared(
+    erasure: Class<*>,
+    visiting: Set<Type>,
+    arguments: List<ClassDefinition> = emptyList(),
+): ClassDefinition {
+    if (erasure in visiting) return ReflectionClassDefinition(erasure = erasure, recursive = true)
+
     fun containerArguments(target: Class<*>): List<ClassDefinition> {
         var current = erasure
         var resolved = arguments
@@ -80,7 +88,9 @@ private fun declared(erasure: Class<*>, arguments: List<ClassDefinition> = empty
                 raw is Class<*> && target.isAssignableFrom(raw)
             } ?: break
             val bindings: Bindings = current.typeParameters.zip(resolved).toMap()
-            resolved = (parent as? ParameterizedType)?.actualTypeArguments.orEmpty().map { reflect(it, bindings) }
+            resolved = (parent as? ParameterizedType)?.actualTypeArguments.orEmpty().map {
+                reflect(type = it, bindings = bindings, visiting = visiting + erasure)
+            }
             current = ((parent as? ParameterizedType)?.rawType ?: parent) as Class<*>
         }
         return target.typeParameters.indices.map { index ->
@@ -94,10 +104,10 @@ private fun declared(erasure: Class<*>, arguments: List<ClassDefinition> = empty
             generics = containerArguments(Map::class.java),
             structureType = DICTIONARY,
         )
-        Collection::class.java.isAssignableFrom(erasure) -> ArrayDefinition(
-            item = containerArguments(Collection::class.java).single(),
-            source = erasure,
-            fullName = erasure.canonicalName ?: erasure.name,
+        Collection::class.java.isAssignableFrom(erasure) -> ReflectionClassDefinition(
+            erasure = erasure,
+            generics = containerArguments(Collection::class.java),
+            structureType = ARRAY,
         )
         else -> ReflectionClassDefinition(erasure = erasure, generics = arguments)
     }
@@ -108,6 +118,7 @@ private class ReflectionClassDefinition(
     generics: List<ClassDefinition> = emptyList(),
     structureType: StructureType = DEFAULT,
     sourceType: Class<*> = erasure,
+    private val recursive: Boolean = false,
 ) : ClassDefinition(
     simpleName = erasure.simpleName.ifEmpty { erasure.name.substringAfterLast('.') },
     fullName = erasure.canonicalName ?: erasure.name,
@@ -141,7 +152,12 @@ private class ReflectionClassDefinition(
         val bindings = mutableMapOf<TypeVariable<*>, ClassDefinition>()
 
         fun bind(type: Class<*>, arguments: List<ClassDefinition>) {
-            bindings.putAll(type.typeParameters.zip(arguments))
+            for ((parameter, argument) in type.typeParameters.zip(arguments)) {
+                bindings[parameter] = when {
+                    argument is ReflectionClassDefinition && argument.recursive -> reflect(argument.erasure)
+                    else -> argument
+                }
+            }
             val parents = listOfNotNull(type.genericSuperclass) + type.genericInterfaces
             for (parent in parents) {
                 when (parent) {
@@ -186,13 +202,12 @@ private fun collectProperties(clazz: Class<*>, bindings: Bindings): List<Propert
         generateSequence<Class<*>>(clazz) { it.superclass }
             .takeWhile { it != Any::class.java }
 
-    val nonPublicMethods =
+    val declaredMethods =
         hierarchy
             .flatMap { it.declaredMethods.asSequence() }
-            .filterNot { Modifier.isPublic(it.modifiers) }
             .filter { it.isInheritedBy(clazz) }
 
-    for (method in clazz.methods.asSequence() + nonPublicMethods) {
+    for (method in clazz.methods.asSequence() + declaredMethods) {
         if (!method.isPropertyGetter()) continue
         if (propertyName(method.name) in componentNames || !getterNames.add(method.name)) continue
         properties += method.toProperty(bindings)
@@ -221,8 +236,8 @@ private fun collectProperties(clazz: Class<*>, bindings: Bindings): List<Propert
 private fun Method.toProperty(bindings: Bindings): PropertyProjection =
     PropertyProjection(
         name = propertyName(
-            getterName = name,
-            kotlinBoolean = returnType == Boolean::class.javaPrimitiveType && declaringClass.isAnnotationPresent(Metadata::class.java),
+            getterName = name.substringBefore('-'),
+            kotlinBoolean = returnType.kotlin == Boolean::class && declaringClass.isAnnotationPresent(Metadata::class.java),
         ),
         type = reflect(genericReturnType, bindings = bindings),
         accessor = Accessor.GETTER,

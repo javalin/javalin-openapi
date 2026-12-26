@@ -62,7 +62,7 @@ class RegisteredRoutesHook @JvmOverloads constructor(
         fun key(path: String): String =
             normalize(path).replace(PATH_PARAM, "{}")
 
-        val paths = context.builder.pathNames().associateByTo(mutableMapOf(), ::key)
+        val paths = context.builder.pathNames().groupByTo(mutableMapOf(), ::key)
         val declared = context.builder.declaredOperations.mapTo(mutableSetOf()) { operation ->
             operation.substringBefore(' ') + " " + key(operation.substringAfter(' '))
         }
@@ -74,33 +74,39 @@ class RegisteredRoutesHook @JvmOverloads constructor(
             }
 
             val template = key(endpoint.path)
-            val path = paths[template] ?: formatOpenApiPath(endpoint.path)
             val method = endpoint.method.name().lowercase()
             val metadata = endpoint.metadata(OpenApiMetadata::class.java)
-            val operationAlreadyDocumented = context.builder.hasOperation(path, method)
-
-            when {
-                operationAlreadyDocumented && metadata == null -> continue
-                !operationAlreadyDocumented && "$method $template" in declared -> continue
+            val candidates = paths[template].orEmpty()
+            val documented = candidates.firstOrNull { context.builder.hasOperation(it, method) }
+            val registeredPath = formatOpenApiPath(endpoint.path)
+            val path = when {
+                documented != null -> documented
+                candidates.isEmpty() || registeredPath in candidates -> registeredPath
+                else -> candidates.last()
             }
 
-            paths[template] = path
+            when {
+                documented != null && metadata == null -> continue
+                documented == null && "$method $template" in declared -> continue
+            }
+
+            if (candidates.isEmpty()) paths[template] = mutableListOf(path)
             val pathParams = PATH_PARAM.findAll(path).map { it.groupValues[1] }.toList()
             if (metadata != null) {
-                val registered = PATH_PARAM.findAll(formatOpenApiPath(endpoint.path)).map { it.groupValues[1] }.toList()
+                val registered = PATH_PARAM.findAll(registeredPath).map { it.groupValues[1] }.toList()
                 require(registered == pathParams) { "Conflicting path parameter names: $path and ${endpoint.path}" }
             }
             context.builder.path(path).operation(method) {
-                if (!operationAlreadyDocumented && pathParams.isNotEmpty()) {
+                if (documented == null && pathParams.isNotEmpty()) {
                     parameters {
                         pathParams.forEach { name ->
-                            parameter(name = name, location = "path", required = true) { type("string") }
+                            parameter(name = name, location = "path") { type("string") }
                         }
                     }
                 }
 
                 metadata?.configure(this)
-                if (!operationAlreadyDocumented && !hasResponses()) {
+                if (documented == null && !hasResponses()) {
                     responses { response("200") { description("OK") } }
                 }
             }

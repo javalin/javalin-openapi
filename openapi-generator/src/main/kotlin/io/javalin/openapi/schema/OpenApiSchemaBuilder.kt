@@ -16,6 +16,7 @@ import io.javalin.openapi.OpenApiServer
 import io.javalin.openapi.OpenID
 import io.javalin.openapi.Security
 import io.javalin.openapi.SecurityScheme
+import io.javalin.openapi.formatOpenApiPath
 import io.javalin.openapi.experimental.OpenApiType
 import io.javalin.openapi.experimental.mergeExtraFrom
 import io.javalin.openapi.experimental.processor.generators.ExampleGenerator.toJson
@@ -174,14 +175,17 @@ class OpenApiSchemaBuilder {
             securityArray.addSecurityRequirement(security.name, security.scopes)
         }
 
-    fun path(path: String): PathItemBuilder {
-        val pathItem = paths.get(path) as? ObjectNode
-            ?: createObjectNode().also { paths.set<JsonNode>(path, it) }
-        return PathItemBuilder(pathItem = pathItem)
-    }
+    private fun pathKey(path: String): String =
+        when {
+            paths.has(path) -> path
+            else -> formatOpenApiPath(path)
+        }
+
+    fun path(path: String): PathItemBuilder =
+        PathItemBuilder(pathItem = paths.withObjectProperty(pathKey(path)))
 
     fun hasOperation(path: String, method: String): Boolean =
-        (paths.get(path) as? ObjectNode)?.has(method) == true
+        paths.path(pathKey(path)).has(method)
 
     internal fun operations(): List<String> =
         paths.properties().flatMap { (path, item) ->
@@ -190,9 +194,6 @@ class OpenApiSchemaBuilder {
                 "$key $path".takeIf { item.has(key) }
             }
         }
-
-    fun wasDeclared(path: String, method: String): Boolean =
-        "$method $path" in declaredOperations
 
     fun addComponentSchema(name: String, schema: ResultScheme) {
         componentTypes.remove(name)
@@ -270,7 +271,7 @@ class OpenApiSchemaBuilder {
                 "Component schema name collision: '$name' maps to both '$existing' and '${type.identity}'. " +
                     "Use @OpenApiName to provide a unique name for one of the conflicting types."
             }
-            check(existing != null || !componentSchemas.has(name) || componentSchemas.get(name) == json) {
+            check(existing != null || !componentSchemas.has(name) || componentSchemas.get(name).sameSchema(json)) {
                 "Component schema '$name' already exists with a different definition. " +
                     "Use @OpenApiName to give '${type.identity}' a unique name."
             }
@@ -334,6 +335,25 @@ class OpenApiSchemaBuilder {
             return builder
         }
     }
+}
+
+private fun JsonNode.sameSchema(other: JsonNode): Boolean =
+    equals({ left, right ->
+        when {
+            left == right -> 0
+            left.isNumber && right.isNumber -> left.decimalValue().compareTo(right.decimalValue())
+            else -> 1
+        }
+    }, other)
+
+private fun ObjectNode.ordered(first: List<String> = emptyList(), last: List<String> = emptyList()): ObjectNode {
+    val result = createObjectNode()
+    for (key in first) get(key)?.let { result.set<JsonNode>(key, it) }
+    for ((key, value) in properties()) {
+        if (key !in first && key !in last) result.set<JsonNode>(key, value)
+    }
+    for (key in last) get(key)?.let { result.set<JsonNode>(key, it) }
+    return result
 }
 
 @DslMarker
@@ -418,23 +438,14 @@ class OperationBuilder(
         operation.set<JsonNode>("parameters", builder.build())
     }
 
-    fun requestBody(configure: RequestBodyBuilder.() -> Unit) {
-        val builder = RequestBodyBuilder(refCollector = refCollector, existing = operation.get("requestBody") as? ObjectNode)
-        builder.configure()
-        val built = builder.build()
-        if (built.size() > 0) {
-            operation.set<JsonNode>("requestBody", built)
-        }
-    }
+    fun requestBody(configure: RequestBodyBuilder.() -> Unit) =
+        operation.configureRequestBody(refCollector, configure)
 
     fun hasResponses(): Boolean =
         operation.path("responses").size() > 0
 
-    fun responses(configure: ResponsesBuilder.() -> Unit) {
-        val builder = ResponsesBuilder(refCollector = refCollector, existing = operation.get("responses") as? ObjectNode)
-        builder.configure()
-        operation.set<JsonNode>("responses", builder.build())
-    }
+    fun responses(configure: ResponsesBuilder.() -> Unit) =
+        operation.configureResponses(refCollector, configure)
 
     fun callbacks(configure: CallbacksBuilder.() -> Unit) {
         val builder = CallbacksBuilder(refCollector = refCollector, existing = operation.get("callbacks") as? ObjectNode)
@@ -448,7 +459,8 @@ class OperationBuilder(
     fun security(configure: SecurityBuilder.() -> Unit) {
         val builder = SecurityBuilder(operation.get("security") as? ArrayNode)
         builder.configure()
-        operation.set<JsonNode>("security", builder.build())
+        val security = builder.build()
+        if (!security.isEmpty) operation.set<JsonNode>("security", security)
     }
 
     fun parameters(configure: Consumer<ParametersBuilder>) =
@@ -463,34 +475,33 @@ class OperationBuilder(
         security { configure.accept(this) }
 
     internal fun build(): ObjectNode {
-        val result = createObjectNode()
+        if (operation.path("tags").isEmpty) operation.remove("tags")
+        if (operation.path("parameters").isEmpty) operation.remove("parameters")
+        if (!operation.path("deprecated").asBoolean()) operation.remove("deprecated")
+        if (!operation.has("responses")) operation.putObject("responses")
 
-        (operation.get("tags") as? ArrayNode)
-            ?.takeIf { !it.isEmpty }
-            ?.let { result.set<JsonNode>("tags", it) }
-
-        val managedFields = setOf("tags", "parameters", "requestBody", "responses", "callbacks", "security", "deprecated")
-        for ((key, value) in operation.properties()) {
-            if (key !in managedFields) {
-                result.set<JsonNode>(key, value)
-            }
-        }
-
-        (operation.get("parameters") as? ArrayNode)
-            ?.takeIf { !it.isEmpty }
-            ?.let { result.set<JsonNode>("parameters", it) }
-
-        (operation.get("requestBody") as? ObjectNode)?.let { result.set<JsonNode>("requestBody", it) }
-        result.set<JsonNode>("responses", operation.get("responses") as? ObjectNode ?: createObjectNode())
-        (operation.get("callbacks") as? ObjectNode)?.let { result.set<JsonNode>("callbacks", it) }
-        if (operation.get("deprecated")?.asBoolean() == true) {
-            result.put("deprecated", true)
-        }
-
-        (operation.get("security") as? ArrayNode)?.let { result.set<JsonNode>("security", it) }
-
-        return result
+        return operation.ordered(
+            first = listOf("tags"),
+            last = listOf("parameters", "requestBody", "responses", "callbacks", "deprecated", "security"),
+        )
     }
+}
+
+private fun ObjectNode.configureRequestBody(
+    refCollector: (Set<OpenApiType>) -> Unit,
+    configure: RequestBodyBuilder.() -> Unit,
+) {
+    val builder = RequestBodyBuilder(refCollector = refCollector, existing = get("requestBody") as? ObjectNode)
+    val body = builder.apply(configure).build()
+    if (!body.isEmpty) set<JsonNode>("requestBody", body)
+}
+
+private fun ObjectNode.configureResponses(
+    refCollector: (Set<OpenApiType>) -> Unit,
+    configure: ResponsesBuilder.() -> Unit,
+) {
+    val builder = ResponsesBuilder(refCollector = refCollector, existing = get("responses") as? ObjectNode)
+    set<JsonNode>("responses", builder.apply(configure).build())
 }
 
 @OpenApiSchemaDsl
@@ -500,6 +511,18 @@ class ParametersBuilder(
 ) {
 
     private val parameters = existing ?: createArrayNode()
+
+    private fun parameterIndex(name: String, location: String): Int? =
+        (0 until parameters.size()).firstOrNull { index ->
+            val parameter = parameters[index]
+            parameter.path("name").asText() == name && parameter.path("in").asText() == location
+        }
+
+    internal fun ensurePathParameter(name: String) {
+        if (parameterIndex(name, "path") == null) {
+            parameter(name = name, location = "path") { type("string") }
+        }
+    }
 
     fun parameter(
         name: String,
@@ -516,7 +539,7 @@ class ParametersBuilder(
         param.put("name", name)
         param.put("in", location)
         description?.let { param.put("description", it) }
-        if (required) param.put("required", true)
+        if (location == "path" || required) param.put("required", true)
         if (deprecated) param.put("deprecated", true)
         if (location == "query" && allowEmptyValue) param.put("allowEmptyValue", true)
         when {
@@ -533,10 +556,7 @@ class ParametersBuilder(
             param.put("example", example)
         }
 
-        val existingIndex = (0 until parameters.size()).firstOrNull { i ->
-            val existing = parameters.get(i) as? ObjectNode
-            existing?.get("name")?.asText() == name && existing?.get("in")?.asText() == location
-        }
+        val existingIndex = parameterIndex(name, location)
         when {
             existingIndex != null -> parameters.set(existingIndex, param)
             else -> parameters.add(param)
@@ -608,39 +628,30 @@ class RequestBodyBuilder(
         requestBody.put("required", value)
     }
 
-    fun content(configure: ContentBuilder.() -> Unit) {
-        val builder = ContentBuilder(refCollector = refCollector, existing = requestBody.get("content") as? ObjectNode)
-        builder.configure()
-        val built = builder.build()
-        if (built.size() > 0) {
-            requestBody.set<JsonNode>("content", built)
-        }
-    }
+    fun content(configure: ContentBuilder.() -> Unit) =
+        requestBody.configureContent(refCollector, configure)
 
     fun content(configure: Consumer<ContentBuilder>) =
         content { configure.accept(this) }
 
     internal fun build(): ObjectNode {
-        val result = createObjectNode()
-
-        if (requestBody.has("description")) {
-            result.set<JsonNode>("description", requestBody.get("description"))
+        check(!requestBody.has($$"$ref") || !requestBody.has("required")) {
+            "Cannot set required on a request body reference. Supply replacement content or edit the referenced body."
         }
+        if (requestBody.size() == 1 && requestBody.has("required")) return createObjectNode()
+        return requestBody.ordered(first = listOf("description", "content"), last = listOf("required"))
+    }
+}
 
-        (requestBody.get("content") as? ObjectNode)?.let { result.set<JsonNode>("content", it) }
-
-        for ((key, value) in requestBody.properties()) {
-            if (key != "required") result.set<JsonNode>(key, value)
-        }
-        if (result.size() == 0) {
-            return result
-        }
-
-        if (requestBody.has("required")) {
-            result.set<JsonNode>("required", requestBody.get("required"))
-        }
-
-        return result
+private fun ObjectNode.configureContent(
+    refCollector: (Set<OpenApiType>) -> Unit,
+    configure: ContentBuilder.() -> Unit,
+) {
+    val builder = ContentBuilder(refCollector = refCollector, existing = get("content") as? ObjectNode)
+    val content = builder.apply(configure).build()
+    if (!content.isEmpty) {
+        remove($$"$ref")
+        set<JsonNode>("content", content)
     }
 }
 
@@ -704,27 +715,19 @@ class MediaTypeBuilder(
         objectSchema { configure.accept(this) }
 
     override fun example(value: String) {
+        mediaType.remove("examples")
         mediaType.put("example", value)
     }
 
     override fun exampleJson(value: JsonNode) {
+        mediaType.remove("examples")
         mediaType.set<JsonNode>("example", value)
     }
 
     internal fun build(): ObjectNode {
-        val result = createObjectNode()
-
-        (mediaType.get("schema") as? ObjectNode)?.let { schema ->
-            if (schema.size() > 0) {
-                result.set<JsonNode>("schema", schema)
-            }
-        }
-
-        for ((key, value) in mediaType.properties()) {
-            if (key != "schema" || !value.isObject) result.set<JsonNode>(key, value)
-        }
-
-        return result
+        val schema = mediaType.get("schema")
+        if (schema is ObjectNode && schema.isEmpty) mediaType.remove("schema")
+        return mediaType.ordered(first = listOf("schema"))
     }
 }
 
@@ -856,14 +859,8 @@ class ResponseBuilder(
         value?.let { response.put("description", it) }
     }
 
-    fun content(configure: ContentBuilder.() -> Unit) {
-        val builder = ContentBuilder(refCollector = refCollector, existing = response.get("content") as? ObjectNode)
-        builder.configure()
-        val built = builder.build()
-        if (built.size() > 0) {
-            response.set<JsonNode>("content", built)
-        }
-    }
+    fun content(configure: ContentBuilder.() -> Unit) =
+        response.configureContent(refCollector, configure)
 
     fun headers(configure: HeadersBuilder.() -> Unit) {
         val builder = HeadersBuilder(refCollector = refCollector, existing = response.get("headers") as? ObjectNode)
@@ -880,13 +877,14 @@ class ResponseBuilder(
         headers { configure.accept(this) }
 
     internal fun build(): ObjectNode {
-        val result = createObjectNode()
-        result.put("description", response.get("description")?.asText() ?: "")
-
-        (response.get("content") as? ObjectNode)?.let { result.set<JsonNode>("content", it) }
-        result.setAll<ObjectNode>(response)
-
-        return result
+        if (response.has($$"$ref")) {
+            check(!response.has("headers")) {
+                "Cannot set headers on a response reference. Supply replacement content or edit the referenced response."
+            }
+            return response
+        }
+        if (!response.has("description")) response.put("description", "")
+        return response.ordered(first = listOf("description", "content"))
     }
 }
 
@@ -977,16 +975,8 @@ class CallbacksBuilder(
     private val callbacks = existing ?: createObjectNode()
 
     fun callback(name: String, url: String, method: String, configure: CallbackOperationBuilder.() -> Unit) {
-        val eventObject = when {
-            callbacks.has(name) -> callbacks.get(name) as ObjectNode
-            else -> createObjectNode().also { callbacks.set<JsonNode>(name, it) }
-        }
-
-        val urlObject = when {
-            eventObject.has(url) -> eventObject.get(url) as ObjectNode
-            else -> createObjectNode().also { eventObject.set<JsonNode>(url, it) }
-        }
-
+        val eventObject = callbacks.withObjectProperty(name)
+        val urlObject = eventObject.withObjectProperty(url)
         val existingOp = urlObject.get(method) as? ObjectNode
         val builder = CallbackOperationBuilder(refCollector = refCollector, existing = existingOp)
         builder.configure()
@@ -1016,40 +1006,19 @@ class CallbackOperationBuilder(
         value?.let { operation.put("description", it) }
     }
 
-    fun requestBody(configure: RequestBodyBuilder.() -> Unit) {
-        val builder = RequestBodyBuilder(refCollector = refCollector, existing = operation.get("requestBody") as? ObjectNode)
-        builder.configure()
-        val built = builder.build()
-        if (built.size() > 0) {
-            operation.set<JsonNode>("requestBody", built)
-        }
-    }
+    fun requestBody(configure: RequestBodyBuilder.() -> Unit) =
+        operation.configureRequestBody(refCollector, configure)
 
-    fun responses(configure: ResponsesBuilder.() -> Unit) {
-        val builder = ResponsesBuilder(refCollector = refCollector, existing = operation.get("responses") as? ObjectNode)
-        builder.configure()
-        operation.set<JsonNode>("responses", builder.build())
-    }
+    fun responses(configure: ResponsesBuilder.() -> Unit) =
+        operation.configureResponses(refCollector, configure)
 
     fun requestBody(configure: Consumer<RequestBodyBuilder>) =
         requestBody { configure.accept(this) }
     fun responses(configure: Consumer<ResponsesBuilder>) =
         responses { configure.accept(this) }
 
-    internal fun build(): ObjectNode {
-        val result = createObjectNode()
-
-        for ((key, value) in operation.properties()) {
-            if (key != "requestBody" && key != "responses") {
-                result.set<JsonNode>(key, value)
-            }
-        }
-
-        (operation.get("requestBody") as? ObjectNode)?.let { result.set<JsonNode>("requestBody", it) }
-        (operation.get("responses") as? ObjectNode)?.let { result.set<JsonNode>("responses", it) }
-
-        return result
-    }
+    internal fun build(): ObjectNode =
+        operation.ordered(last = listOf("requestBody", "responses"))
 }
 
 @OpenApiSchemaDsl

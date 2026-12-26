@@ -21,9 +21,15 @@ enum class MemberVisibility { PUBLIC, PROTECTED, PACKAGE_PRIVATE, PRIVATE }
 
 const val FLUENT_ACCESSOR_ANNOTATION = "io.javalin.openapi.OpenApiName"
 
-fun isGetterName(name: String): Boolean =
-    (name.startsWith("get") && name.length > 3 && !name[3].isLowerCase()) ||
-        (name.startsWith("is") && name.length > 2 && !name[2].isLowerCase())
+fun isGetterName(name: String): Boolean {
+    val prefixLength = when {
+        name.startsWith("get") -> 3
+        name.startsWith("is") -> 2
+        else -> return false
+    }
+    val first = name.getOrNull(prefixLength) ?: return false
+    return !first.isLowerCase() || name.getOrNull(prefixLength + 1)?.isUpperCase() == true
+}
 
 fun propertyName(getterName: String): String =
     when {

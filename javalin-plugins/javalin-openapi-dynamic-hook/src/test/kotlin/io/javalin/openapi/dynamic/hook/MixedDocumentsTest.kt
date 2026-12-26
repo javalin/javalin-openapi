@@ -39,6 +39,47 @@ class MixedDocumentsTest {
     }
 
     @Test
+    fun `runtime metadata follows the method when compiled paths differ by a trailing slash`(@TempDir resources: File) {
+        val folder = resources.resolve("openapi-plugin").apply { mkdirs() }
+        folder.resolve(".index").writeText("openapi-default.json")
+        folder.resolve("openapi-default.json").writeText(
+            // language=json
+            """{"paths":{"/users":{"get":{}},"/users/":{"post":{}}}}"""
+        )
+
+        URLClassLoader(arrayOf(resources.toURI().toURL()), null).use { loader ->
+            val document = openApiDocument { config ->
+                config.router.ignoreTrailingSlashes = true
+                config.registerPlugin(OpenApiPlugin { it.withResourceClassLoader(loader).withHook(RegisteredRoutesHook()) })
+                config.routes.addEndpoint(
+                    Endpoint.create(HandlerType.GET, "/users")
+                        .addMetadata(OpenApiMetadata { summary("List users") })
+                        .handler { }
+                )
+            }
+
+            val paths = document.path("paths")
+            assertThat(paths.path("/users").at("/get/summary").asText()).isEqualTo("List users")
+            assertThat(paths.path("/users/").has("get")).isFalse()
+        }
+    }
+
+    @Test
+    fun `a loader delegating single resource lookups keeps ignored routes private`() {
+        val loader = object : ClassLoader(null) {
+            override fun getResource(name: String) =
+                CompiledRoutes::class.java.classLoader.getResource(name)
+        }
+        val document = openApiDocument(version = "v1") { config ->
+            config.registerPlugin(OpenApiPlugin { it.withResourceClassLoader(loader).withHook(RegisteredRoutesHook()) })
+            config.routes.get("/internal") { }
+        }
+
+        assertThat(document.path("paths").has("/account")).isTrue()
+        assertThat(document.path("paths").has("/internal")).isFalse()
+    }
+
+    @Test
     fun `other current modules contribute exclusions but not component identities`(@TempDir resources: File) {
         val folder = resources.resolve("openapi-plugin").apply { mkdirs() }
         folder.resolve(".index").writeText("openapi-default.json")
@@ -50,8 +91,7 @@ class MixedDocumentsTest {
         for (urls in listOf(arrayOf(current, other), arrayOf(other, current))) {
             URLClassLoader(urls, null).use { loader ->
                 val builder = OpenApiDocuments.load(loader).getValue("default")
-                assertThat(builder.wasDeclared("/private", "get")).isTrue()
-                assertThat(builder.wasDeclared("/internal", "get")).isTrue()
+                assertThat(builder.declaredOperations).contains("get /private", "get /internal")
             }
         }
     }
@@ -121,23 +161,25 @@ class MixedDocumentsTest {
 
         URLClassLoader(arrayOf(legacy, current), null).use { loader ->
             val v2 = OpenApiDocuments.load(loader).getValue("v2")
-            assertThat(v2.wasDeclared("/internal", "get")).isTrue()
-            assertThat(v2.wasDeclared("/legacy", "get")).isTrue()
+            assertThat(v2.declaredOperations).contains("get /internal", "get /legacy")
         }
         URLClassLoader(arrayOf(current, legacy), null).use { loader ->
             val v2 = OpenApiDocuments.load(loader).getValue("v2")
-            assertThat(v2.wasDeclared("/internal", "get")).isTrue()
-            assertThat(v2.wasDeclared("/legacy", "get")).isFalse()
+            assertThat(v2.declaredOperations).contains("get /internal").doesNotContain("get /legacy")
         }
     }
 
     @OpenApiName("User")
     private class Administrator(val adminId: Int)
 
-    private fun withRuntimeResponse(type: Class<*>, check: (String) -> Unit) {
+    private fun withRuntimeResponse(
+        type: Class<*>,
+        loader: ClassLoader = CompiledRoutes::class.java.classLoader,
+        check: (String) -> Unit,
+    ) {
         val app = Javalin.start { config ->
             config.jetty.port = 0
-            config.registerPlugin(OpenApiPlugin { it.withHook(RegisteredRoutesHook()) })
+            config.registerPlugin(OpenApiPlugin { it.withResourceClassLoader(loader).withHook(RegisteredRoutesHook()) })
             config.routes.addEndpoint(
                 Endpoint.create(HandlerType.GET, "/admin")
                     .addMetadata(OpenApiMetadata {
@@ -173,15 +215,22 @@ class MixedDocumentsTest {
     }
 
     @Test
-    fun `runtime metadata cannot bind an unrelated type to a compiled component`() {
-        withRuntimeResponse(Administrator::class.java) { url ->
-            val failed = Unirest.get("$url?v=v1").asString()
-            assertThat(failed.status).isEqualTo(500)
-            assertThat(failed.body).contains("User", "Administrator", "@OpenApiName")
+    fun `a preceding empty module does not hide compiled component identities`(@TempDir resources: File) {
+        val folder = resources.resolve("openapi-plugin").apply { mkdirs() }
+        folder.resolve(".index").writeText("")
+        folder.resolve("openapi-v1.json").writeText("{}")
+        val current = CompiledRoutes::class.java.protectionDomain.codeSource.location
 
-            val unaffected = Unirest.get("$url?v=v2").asString()
-            assertThat(unaffected.status).isEqualTo(200)
-            assertThat(jsonMapper.readTree(unaffected.body).at("/components/schemas/User/properties").has("adminId")).isTrue()
+        URLClassLoader(arrayOf(resources.toURI().toURL(), current), null).use { loader ->
+            withRuntimeResponse(Administrator::class.java, loader) { url ->
+                val failed = Unirest.get("$url?v=v1").asString()
+                assertThat(failed.status).isEqualTo(500)
+                assertThat(failed.body).contains(User::class.java.name, Administrator::class.java.canonicalName, "@OpenApiName")
+
+                val unaffected = Unirest.get("$url?v=v2").asString()
+                assertThat(unaffected.status).isEqualTo(200)
+                assertThat(jsonMapper.readTree(unaffected.body).at("/components/schemas/User/properties").has("adminId")).isTrue()
+            }
         }
     }
 }
