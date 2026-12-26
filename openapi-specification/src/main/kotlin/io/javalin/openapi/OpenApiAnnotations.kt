@@ -8,6 +8,7 @@ package io.javalin.openapi
 import io.javalin.openapi.HttpMethod.GET
 import io.javalin.openapi.Visibility.PUBLIC
 import java.lang.annotation.Repeatable
+import java.net.URL
 import kotlin.annotation.AnnotationRetention.RUNTIME
 import kotlin.annotation.AnnotationTarget.ANNOTATION_CLASS
 import kotlin.annotation.AnnotationTarget.CLASS
@@ -77,10 +78,15 @@ annotation class OpenApi(
 )
 
 fun OpenApi.getFormattedPath(): String =
-    when {
-        !path.startsWith("/") -> "/$path"
-        else -> path
+    formatOpenApiPath(path)
+
+fun formatOpenApiPath(path: String): String {
+    val normalized = path.replace(Regex("<([^>]+)>")) { "{${it.groupValues[1]}}" }
+    return when {
+        normalized.startsWith("/") -> normalized
+        else -> "/$normalized"
     }
+}
 
 /** Utility annotation to aggregate multiple [OpenApi] instances */
 @Target(CLASS, FIELD, FUNCTION)
@@ -364,23 +370,70 @@ class OpenApiLoader @JvmOverloads constructor(
 ) {
 
     fun loadOpenApiSchemes(): Map<String, String> =
-        loadVersions()
-            .ifEmpty { setOf("default") }
-            .associateWith { loadVersion(it) ?: "{}" }
+        loadOpenApiSchemesWithMetadata(null)
+
+    fun loadOpenApiSchemesWithMetadata(onMetadata: ((json: String, selected: Boolean) -> Unit)?): Map<String, String> {
+        val index = classLoader.firstIndex("openapi-plugin/.index")
+            ?: return mapOf("default" to (loadVersion("default") ?: "{}"))
+
+        if (onMetadata != null) {
+            val owners = classLoader.resourcesInOrder("openapi-plugin/.index").map { it.directory }.toSet()
+            for (resource in classLoader.resourcesInOrder("openapi-plugin/.metadata")) {
+                if (resource.directory in owners) {
+                    onMetadata(resource.readText(), resource.directory == index.directory)
+                }
+            }
+        }
+
+        return index.entries.versions().associateWith { version ->
+            classLoader.resourceFrom(index, "openapi-plugin/openapi-$version.json")?.readText() ?: "{}"
+        }
+    }
 
     fun loadVersions(): Set<String> =
-        classLoader.getResourceAsStream("openapi-plugin/.index")
-            ?.readAllBytes()
-            ?.decodeToString()
-            ?.split("\n")
-            ?.asSequence()
-            ?.map { it.trim() }
-            ?.map { it.removePrefix("openapi-") }
-            ?.map { it.removeSuffix(".json") }
-            ?.toSet()
-            ?: emptySet()
+        classLoader.firstIndex("openapi-plugin/.index")?.entries.orEmpty().versions()
 
     fun loadVersion(version: String): String? =
-        classLoader.getResource("openapi-plugin/openapi-$version.json")?.readText()
+        findVersion(version)?.readText()
 
+    private fun Set<String>.versions(): Set<String> =
+        mapTo(linkedSetOf()) { it.removePrefix("openapi-").removeSuffix(".json") }
+
+    private fun findVersion(version: String): URL? {
+        val indexes =
+            classLoader
+                .resourcesInOrder("openapi-plugin/.index")
+                .associateBy { it.directory }
+
+        return classLoader
+            .resourcesInOrder("openapi-plugin/openapi-$version.json")
+            .firstOrNull { resource ->
+                val index = indexes[resource.directory]
+                index == null || version in index.indexEntries().versions()
+            }
+    }
 }
+
+private fun ClassLoader.resourcesInOrder(path: String): Sequence<URL> =
+    sequence {
+        getResource(path)?.let { yield(it) }
+        yieldAll(getResources(path).asSequence())
+    }.distinctBy { it.toExternalForm() }
+
+private val URL.directory: String
+    get() = toExternalForm().substringBeforeLast('/')
+
+internal class ResourceIndex(val directory: String, val entries: Set<String>)
+
+internal fun ClassLoader.firstIndex(path: String): ResourceIndex? =
+    resourcesInOrder(path)
+        .map { ResourceIndex(directory = it.directory, entries = it.indexEntries()) }
+        .firstOrNull { it.entries.isNotEmpty() }
+
+internal fun ClassLoader.resourceFrom(index: ResourceIndex, path: String): URL? =
+    resourcesInOrder(path).firstOrNull { it.directory == index.directory }
+
+private fun URL.indexEntries(): Set<String> =
+    openStream().bufferedReader().useLines { lines ->
+        lines.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }

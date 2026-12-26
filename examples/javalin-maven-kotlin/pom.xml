@@ -10,7 +10,7 @@
 
     <properties>
         <javalin.version>7.3.0</javalin.version>
-        <javalin.openapi.version>7.3.0</javalin.openapi.version>
+        <javalin.openapi.version>7.3.1-RC.1</javalin.openapi.version>
         <kotlin.version>2.1.0</kotlin.version>
     </properties>
 
@@ -48,17 +48,6 @@
             <artifactId>javalin-redoc-plugin</artifactId>
             <version>${javalin.openapi.version}</version>
         </dependency>
-        <dependency>
-            <groupId>org.webjars.npm</groupId>
-            <artifactId>redoc</artifactId>
-            <version>2.0.0-rc.56</version>
-            <exclusions>
-                <exclusion>
-                    <groupId>*</groupId>
-                    <artifactId>*</artifactId>
-                </exclusion>
-            </exclusions>
-        </dependency>
 
         <dependency>
             <groupId>org.tinylog</groupId>
@@ -81,11 +70,6 @@
         <pluginManagement>
             <plugins>
                 <plugin>
-                    <artifactId>kotlin-maven-plugin</artifactId>
-                    <groupId>org.jetbrains.kotlin</groupId>
-                    <version>2.1.0</version>
-                </plugin>
-                <plugin>
                     <groupId>org.codehaus.mojo</groupId>
                     <artifactId>exec-maven-plugin</artifactId>
                     <version>3.5.0</version>
@@ -100,6 +84,11 @@
                 <groupId>org.jetbrains.kotlin</groupId>
                 <artifactId>kotlin-maven-plugin</artifactId>
                 <version>${kotlin.version}</version>
+                <configuration>
+                    <sourceDirs>
+                        <sourceDir>src/main/kotlin</sourceDir>
+                    </sourceDirs>
+                </configuration>
                 <executions>
                     <execution>
                         <id>kapt</id>
@@ -107,9 +96,6 @@
                             <goal>kapt</goal>
                         </goals>
                         <configuration>
-                            <sourceDirs>
-                                <sourceDir>src/main/kotlin</sourceDir>
-                            </sourceDirs>
                             <annotationProcessorPaths>
                                 <annotationProcessorPath>
                                     <groupId>io.javalin.community.openapi</groupId>

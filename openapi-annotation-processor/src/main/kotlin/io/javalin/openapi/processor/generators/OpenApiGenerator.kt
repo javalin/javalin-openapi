@@ -1,10 +1,12 @@
 package io.javalin.openapi.processor.generators
 
-import io.javalin.http.HttpStatus
+import io.javalin.openapi.JsonSchema
 import io.javalin.openapi.OpenApi
 import io.javalin.openapi.OpenApis
+import io.javalin.openapi.experimental.AnnotationProcessorContext
+import io.javalin.openapi.experimental.processor.shared.outputResource
 import io.javalin.openapi.experimental.processor.shared.saveResource
-import io.javalin.openapi.processor.OpenApiAnnotationProcessor.Companion.context
+import io.javalin.openapi.schema.OpenApiDocuments
 import io.javalin.openapi.schema.OpenApiSchemaGenerator
 import io.swagger.v3.parser.OpenAPIV3Parser
 import io.swagger.v3.parser.core.models.ParseOptions
@@ -12,62 +14,53 @@ import javax.annotation.processing.RoundEnvironment
 import javax.tools.Diagnostic
 import javax.tools.Diagnostic.Kind.WARNING
 
-internal class OpenApiGenerator {
+internal class OpenApiGenerator(private val context: AnnotationProcessorContext) {
 
     private val schemaGenerator = OpenApiSchemaGenerator(
         context = context,
-        defaultStatusDescription = { status ->
-            status.toIntOrNull()?.let { HttpStatus.forStatus(it) }?.message
-        }
+        title = context.parameters.info.title,
+        version = context.parameters.info.version,
     )
 
-    fun generate(roundEnvironment: RoundEnvironment) {
-        val aggregatedOpenApiAnnotations = roundEnvironment.getElementsAnnotatedWith(OpenApis::class.java)
-            .flatMap { element ->
-                element
-                    .getAnnotation(OpenApis::class.java)!!
-                    .value
-                    .asSequence()
-                    .map { element to it }
+    fun generate(roundEnvironment: RoundEnvironment, owners: Set<String>) {
+        val documents = OpenApiDocuments()
+        val routes = roundEnvironment.getElementsAnnotatedWith(OpenApis::class.java) +
+            roundEnvironment.getElementsAnnotatedWith(OpenApi::class.java)
+        schemaGenerator.generateVersionedSchemas(routes.map(context::annotationsOf), documents)
+
+        for (element in roundEnvironment.getElementsAnnotatedWith(JsonSchema::class.java)) {
+            schemaGenerator.generateJsonSchema(
+                name = element.toString(),
+                annotations = context.annotationsOf(element),
+                documents = documents,
+            ) { context.introspect(element.asType()) }
+        }
+
+        if (context.hasErrors) return
+
+        val stale = mutableSetOf("json-schemes/index", "openapi-plugin/.index", "openapi-plugin/.metadata")
+        documents.writeTo(owners = owners) { path, content ->
+            stale.remove(path)
+            saveResource(path, content)
+        }
+        for (path in stale) {
+            context.env.filer.outputResource(path)?.close() ?: continue
+            val empty = when (path) {
+                "openapi-plugin/.metadata" -> "{}"
+                else -> ""
             }
-
-        val standaloneOpenApiAnnotations =
-            roundEnvironment
-                .getElementsAnnotatedWith(OpenApi::class.java)
-                .map { it to it.getAnnotation(OpenApi::class.java)!! }
-
-        val openApiAnnotationsByVersion = (aggregatedOpenApiAnnotations + standaloneOpenApiAnnotations)
-            .flatMap { it.second.versions.map { version -> version to it } }
-            .groupBy { (version, _) -> version }
-            .mapValues { (_, annotations) -> annotations.map { it.second } }
-
-        openApiAnnotationsByVersion
-            .map { (version, openApiAnnotations) ->
-                val preparedOpenApiAnnotations = openApiAnnotations.toSet()
-                val generatedOpenApiSchema = schemaGenerator.generateSchema(preparedOpenApiAnnotations)
-
-                val resourceName = "openapi-${version.replace(" ", "-")}.json"
-                val resource = context.env.filer.saveResource(context, "openapi-plugin/$resourceName", generatedOpenApiSchema)
-                    ?.toUri()
-                    ?.toString()
-                    ?: return
-
-                if (context.configuration.validateWithParser) {
-                    val parsedSchema = OpenAPIV3Parser().readLocation(resource, emptyList(), ParseOptions())
-
-                    if (parsedSchema.messages.isNotEmpty()) {
-                        context.env.messager.printMessage(Diagnostic.Kind.NOTE, "OpenApi Validation Warnings :: ${parsedSchema.messages.size}")
-                    }
-
-                    parsedSchema.messages.forEach {
-                        context.env.messager.printMessage(WARNING, it)
-                    }
-                }
-
-                resourceName
-            }
-            .joinToString(separator = "\n")
-            .let { context.env.filer.saveResource(context, "openapi-plugin/.index", it) }
+            saveResource(path, empty)
+        }
     }
 
+    private fun saveResource(path: String, content: String) {
+        val resource = context.env.filer.saveResource(context, path, content) ?: return
+        if (!context.configuration.validateWithParser || !path.startsWith("openapi-plugin/") || !path.endsWith(".json")) return
+
+        val parsed = OpenAPIV3Parser().readLocation(resource.toUri().toString(), emptyList(), ParseOptions())
+        if (parsed.messages.isNotEmpty()) {
+            context.env.messager.printMessage(Diagnostic.Kind.NOTE, "OpenApi Validation Warnings :: ${parsed.messages.size}")
+            parsed.messages.forEach { context.env.messager.printMessage(WARNING, it) }
+        }
+    }
 }

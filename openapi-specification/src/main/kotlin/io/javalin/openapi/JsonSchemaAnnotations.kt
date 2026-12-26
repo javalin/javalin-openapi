@@ -113,23 +113,22 @@ data class JsonSchemaResource(
 
     /** Reads [#getContent] as string */
     fun getContentAsString(): String =
-        getContent().reader().readText()
+        getContent().bufferedReader().use { it.readText() }
 
 }
 
 class JsonSchemaLoader {
 
     fun loadGeneratedSchemes(): Set<JsonSchemaResource> =
-        JsonSchemaLoader::class.java.getResourceAsStream("/json-schemes/index")
-            ?.readAllBytes()
-            ?.decodeToString()
-            ?.trim()
-            ?.split("\n")
-            ?.asSequence()
-            ?.distinct()
-            ?.filter { it.isNotEmpty() }
-            ?.map { JsonSchemaResource(it) { JsonSchemaLoader::class.java.getResourceAsStream("/json-schemes/$it")!! } }
-            ?.toSet()
-            ?: emptySet()
+        loadGeneratedSchemes(JsonSchemaLoader::class.java.classLoader)
 
+    internal fun loadGeneratedSchemes(classLoader: ClassLoader): Set<JsonSchemaResource> {
+        val index = classLoader.firstIndex("json-schemes/index") ?: return emptySet()
+        return index.entries.mapTo(linkedSetOf()) { name ->
+            JsonSchemaResource(name) {
+                val resource = classLoader.resourceFrom(index, "json-schemes/$name")
+                requireNotNull(resource) { "Missing JSON schema: $name" }.openStream()
+            }
+        }
+    }
 }

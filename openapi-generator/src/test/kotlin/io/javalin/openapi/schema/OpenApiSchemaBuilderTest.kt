@@ -1,12 +1,17 @@
 package io.javalin.openapi.schema
 
 import com.fasterxml.jackson.databind.JsonNode
-import io.javalin.openapi.experimental.ClassDefinition
+import io.javalin.openapi.OpenApiExampleProperty
+import io.javalin.openapi.experimental.CustomProperty
+import io.javalin.openapi.experimental.OpenApiType
 import io.javalin.openapi.experimental.processor.generators.ResultScheme
 import io.javalin.openapi.experimental.processor.shared.createArrayNode
 import io.javalin.openapi.experimental.processor.shared.createObjectNode
+import io.javalin.openapi.experimental.processor.shared.jsonMapper
 import net.javacrumbs.jsonunit.assertj.JsonAssertions.json
 import net.javacrumbs.jsonunit.assertj.assertThatJson
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 
@@ -44,6 +49,19 @@ internal class OpenApiSchemaBuilderTest {
 
             assertThatJson(json).inPath("$.info").isObject
                 .containsEntry("title", "API")
+        }
+
+        @Test
+        fun `should fill missing required info fields`() {
+            val json = OpenApiSchemaBuilder()
+                .openApiVersion("3.1.0")
+                .info { it.title("API") }
+                .ensureInfo(version = "1.0")
+                .toJson()
+
+            assertThatJson(json)
+                .inPath("$.info")
+                .isEqualTo(json("""{ "title": "API", "version": "1.0" }"""))
         }
 
         @Test
@@ -326,7 +344,11 @@ internal class OpenApiSchemaBuilderTest {
                     response("200") {
                         description("OK")
                         content { mediaType("application/json") { schema { ref("#/components/schemas/User") } } }
-                        headers { header("X-Request-Id", description = "Request ID") { type("string") } }
+                        headers {
+                            header(name = "X-Request-Id", description = "Request ID", allowEmptyValue = true) {
+                                type("string")
+                            }
+                        }
                     }
                     response("404") { description("Not Found") }
                 }
@@ -339,6 +361,7 @@ internal class OpenApiSchemaBuilderTest {
                 .containsEntry($$"$ref", "#/components/schemas/User")
             assertThatJson(json).inPath("$.paths['/users'].get.responses['200'].headers['X-Request-Id']").isObject
                 .containsEntry("description", "Request ID")
+                .doesNotContainKey("allowEmptyValue")
             assertThatJson(json).inPath("$.paths['/users'].get.responses['404'].description").isEqualTo("Not Found")
         }
 
@@ -649,6 +672,38 @@ internal class OpenApiSchemaBuilderTest {
                 .containsEntry("type", "object")
                 .containsEntry("example", "example value")
         }
+
+        @Test
+        fun `applyExamples preserves nested annotation objects and raw values`() {
+            val schema = ObjectSchemaBuilder()
+            schema.applyExamples(
+                listOf(
+                    OpenApiExampleProperty(
+                        name = "user",
+                        objects = arrayOf(
+                            OpenApiExampleProperty(name = "id", raw = "42"),
+                            OpenApiExampleProperty(name = "name", value = "Ada"),
+                        ),
+                    )
+                )
+            )
+
+            assertThatJson(schema.build()).inPath("$.example.user").isObject
+                .containsEntry("id", 42)
+                .containsEntry("name", "Ada")
+        }
+
+        @Test
+        fun `last object example replaces the previous representation`() {
+            val schema = ObjectSchemaBuilder()
+            val example = createObjectNode().put("name", "Ada")
+            schema.example("first")
+            schema.exampleJson(example)
+            assertThatJson(schema.build()).inPath("$.example").isEqualTo(example)
+
+            schema.example("last")
+            assertThatJson(schema.build()).inPath("$.example").isEqualTo("last")
+        }
     }
 
     @Nested
@@ -685,6 +740,83 @@ internal class OpenApiSchemaBuilderTest {
     inner class Components {
 
         @Test
+        fun `adding a discriminator does not pull in filtered dependencies`() {
+            val schema = builder()
+            schema.referenceUser("one.User")
+            val string = OpenApiType(simpleName = "String", fullName = "java.lang.String")
+            val user = OpenApiType(
+                simpleName = "User",
+                fullName = "one.User",
+                extra = mutableListOf(CustomProperty(name = "kind", type = string)),
+            )
+            val hidden = OpenApiType(simpleName = "Internal", fullName = "one.Internal")
+            schema.addComponentSchema("Owner", ResultScheme(createObjectNode(), setOf(user)))
+            schema.resolveComponentReferences { type ->
+                assertThat(type).isEqualTo(user)
+                val result = createObjectNode()
+                result.putObject("properties").putObject("kind").put("type", "string")
+                ResultScheme(result, setOf(hidden))
+            }
+            assertThatJson(schema.toJson()).inPath("$.components.schemas.User.properties.kind.type").isEqualTo("string")
+            assertThat(schema.hasComponentSchema("Internal")).isFalse()
+        }
+
+        @Test
+        fun `generic references without backend definitions still have distinct identities`() {
+            val schema = builder()
+            val arguments = listOf("Integer", "String")
+            val pages = arguments.map { name ->
+                val item = OpenApiType(simpleName = name, fullName = "java.lang.$name")
+                OpenApiType(simpleName = "Page", fullName = "example.Page", generics = listOf(item))
+            }
+
+            schema.addComponentSchema("Owner", ResultScheme(createObjectNode(), pages.toSet()))
+            schema.resolveComponentReferences { ResultScheme(createObjectNode(), emptySet()) }
+            assertThatJson(schema.toJson()).inPath("$.components.schemas").isObject.containsKeys("Page_Integer", "Page_String")
+        }
+
+        @Test
+        fun `reusing an existing component does not import filtered runtime dependencies`() {
+            val schema = builder()
+            schema.referenceUser("one.User")
+            val user = OpenApiType(simpleName = "User", fullName = "one.User")
+            schema.addComponentSchema("Other", ResultScheme(createObjectNode(), setOf(user)))
+            schema.resolveComponentReferences { error("The existing User is already resolved") }
+        }
+
+        private fun OpenApiSchemaBuilder.referenceUser(name: String) {
+            val user = OpenApiType(simpleName = "User", fullName = name)
+            addComponentSchema("Owner", ResultScheme(createObjectNode(), setOf(user)))
+            resolveComponentReferences { ResultScheme(createObjectNode().put("type", "object"), emptySet()) }
+        }
+
+        @Test
+        fun `a second resolution pass cannot rebind a component to another class`() {
+            val schema = builder()
+            schema.referenceUser("one.User")
+
+            assertThatThrownBy { schema.referenceUser("two.User") }
+                .isInstanceOf(IllegalStateException::class.java)
+                .hasMessageContaining("one.User")
+                .hasMessageContaining("two.User")
+        }
+
+        @Test
+        fun `documents without type metadata only reuse identical definitions`() {
+            val original = builder().apply { referenceUser("one.User") }
+            val schema = OpenApiSchemaBuilder.fromJson(original.toJson())
+            schema.referenceUser("one.User")
+
+            val different = OpenApiSchemaBuilder.fromJson(
+                // language=json
+                """{"components":{"schemas":{"User":{"type":"string"}}}}"""
+            )
+            assertThatThrownBy { different.referenceUser("one.User") }
+                .isInstanceOf(IllegalStateException::class.java)
+                .hasMessageContaining("@OpenApiName")
+        }
+
+        @Test
         fun `should add component schemas`() {
             val userSchema = ResultScheme(createObjectNode().apply {
                 put("type", "object")
@@ -711,7 +843,7 @@ internal class OpenApiSchemaBuilderTest {
         fun `should resolve component references`() {
             val schema = builder()
 
-            val addressDef = ClassDefinition(simpleName = "Address", fullName = "com.example.Address")
+            val addressDef = OpenApiType(simpleName = "Address", fullName = "com.example.Address")
             val addressSchema = ResultScheme(createObjectNode().apply {
                 put("type", "object")
                 set<JsonNode>("properties", createObjectNode().apply {
@@ -719,7 +851,6 @@ internal class OpenApiSchemaBuilderTest {
                 })
             }, emptySet())
 
-            // Add a path that references Address via $ref
             schema.path("/users").operation("get") {
                 responses {
                     response("200") {
@@ -745,13 +876,35 @@ internal class OpenApiSchemaBuilderTest {
         }
 
         @Test
+        fun `should retain metadata when a matching reference is collected later`() {
+            val string = OpenApiType(simpleName = "String", fullName = "java.lang.String")
+            val discriminator = CustomProperty(name = "type", type = string)
+            val withMetadata = OpenApiType(
+                simpleName = "Circle",
+                fullName = "com.example.Circle",
+                extra = mutableListOf(discriminator),
+            )
+            val withoutMetadata = OpenApiType(
+                simpleName = "Circle",
+                fullName = "com.example.Circle",
+            )
+            val schema = builder()
+
+            schema.addComponentSchema("First", ResultScheme(createObjectNode(), setOf(withMetadata)))
+            schema.addComponentSchema("Second", ResultScheme(createObjectNode(), setOf(withoutMetadata)))
+            schema.resolveComponentReferences { type ->
+                check(type.extra.contains(discriminator))
+                ResultScheme(createObjectNode(), emptySet())
+            }
+        }
+
+        @Test
         fun `should resolve transitive component references`() {
             val schema = builder()
 
-            val userDef = ClassDefinition(simpleName = "User", fullName = "com.example.User")
-            val addressDef = ClassDefinition(simpleName = "Address", fullName = "com.example.Address")
+            val userDef = OpenApiType(simpleName = "User", fullName = "com.example.User")
+            val addressDef = OpenApiType(simpleName = "Address", fullName = "com.example.Address")
 
-            // User references Address
             val userSchema = ResultScheme(createObjectNode().apply {
                 put("type", "object")
                 set<JsonNode>("properties", createObjectNode().apply {
@@ -798,7 +951,7 @@ internal class OpenApiSchemaBuilderTest {
         fun `should skip java-lang-Object references`() {
             val schema = builder()
 
-            val objectDef = ClassDefinition(simpleName = "Object", fullName = "java.lang.Object")
+            val objectDef = OpenApiType(simpleName = "Object", fullName = "java.lang.Object")
 
             schema.path("/test").operation("get") {
                 responses {
@@ -826,8 +979,8 @@ internal class OpenApiSchemaBuilderTest {
         fun `should resolve circular references between types`() {
             val schema = builder()
 
-            val aDef = ClassDefinition(simpleName = "A", fullName = "com.example.A")
-            val bDef = ClassDefinition(simpleName = "B", fullName = "com.example.B")
+            val aDef = OpenApiType(simpleName = "A", fullName = "com.example.A")
+            val bDef = OpenApiType(simpleName = "B", fullName = "com.example.B")
 
             schema.path("/test").operation("get") {
                 responses {
@@ -861,7 +1014,7 @@ internal class OpenApiSchemaBuilderTest {
         fun `should resolve deep transitive chain`() {
             val schema = builder()
 
-            val aDef = ClassDefinition(simpleName = "A", fullName = "com.example.A")
+            val aDef = OpenApiType(simpleName = "A", fullName = "com.example.A")
 
             schema.path("/test").operation("get") {
                 responses {
@@ -879,9 +1032,8 @@ internal class OpenApiSchemaBuilderTest {
                 }
             }
 
-            // A -> B -> C (chain of 3)
-            val bDef = ClassDefinition(simpleName = "B", fullName = "com.example.B")
-            val cDef = ClassDefinition(simpleName = "C", fullName = "com.example.C")
+            val bDef = OpenApiType(simpleName = "B", fullName = "com.example.B")
+            val cDef = OpenApiType(simpleName = "C", fullName = "com.example.C")
 
             schema.resolveComponentReferences { type ->
                 when (type.fullName) {
@@ -930,6 +1082,35 @@ internal class OpenApiSchemaBuilderTest {
         }
 
         @Test
+        fun `Javalin route constants reopen the generated path`() {
+            val schema = OpenApiSchemaBuilder.fromJson(
+                // language=json
+                """{"paths":{"/files/{path}":{"get":{"responses":{"200":{"description":"OK"}}}}}}"""
+            )
+            val route = "/files/<path>"
+            assertThat(schema.hasOperation(route, "get")).isTrue()
+            schema.path(route).operation("get") {
+                security { securityRequirement("BearerAuth") }
+            }
+
+            assertThat(schema.pathNames()).containsExactly("/files/{path}")
+            val operation = jsonMapper.readTree(schema.toJson()).at("/paths/~1files~1{path}/get")
+            assertThat(operation.at("/responses/200/description").asText()).isEqualTo("OK")
+            assertThat(operation.at("/security/0").has("BearerAuth")).isTrue()
+        }
+
+        @Test
+        fun `should identify operations after fromJson`() {
+            val original = builder()
+            original.path("/users").operation("get") { }
+
+            val schema = OpenApiSchemaBuilder.fromJson(original.toJson())
+
+            assert(schema.hasOperation("/users", "get"))
+            assert(!schema.hasOperation("/users", "post"))
+        }
+
+        @Test
         fun `should modify schema after fromJson`() {
             val original = """{"openapi":"3.1.0","info":{"title":"API","version":"1.0"},"paths":{},"components":{"schemas":{}}}"""
             val schema = OpenApiSchemaBuilder.fromJson(original)
@@ -944,6 +1125,193 @@ internal class OpenApiSchemaBuilderTest {
 
     @Nested
     inner class MergeBehavior {
+
+        @Test
+        fun `only the final response contributes references after replacement and rollback`() {
+            val document = builder()
+            val path = document.path("/users")
+            fun edit(owner: String, fail: Boolean = false) {
+                val type = OpenApiType(simpleName = "User", fullName = "$owner.User")
+                path.operation("get") {
+                    responses {
+                        response("200") {
+                            content {
+                                mediaType("application/json") {
+                                    schema(ResultScheme(createObjectNode().put("type", "object"), setOf(type)))
+                                }
+                            }
+                        }
+                    }
+                    check(!fail)
+                }
+            }
+
+            edit("first")
+            assertThatThrownBy { edit("failed", fail = true) }.isInstanceOf(IllegalStateException::class.java)
+            edit("final")
+            document.resolveComponentReferences { type ->
+                assertThat(type.fullName).isEqualTo("final.User")
+                ResultScheme(createObjectNode(), emptySet())
+            }
+            assertThat(document.hasComponentSchema("User")).isTrue()
+        }
+
+        @Nested
+        inner class ReusableMessages {
+
+            private val document = OpenApiSchemaBuilder.fromJson(
+                // language=json
+                $$"""
+                {"paths":{"/file":{"post":{
+                  "requestBody":{"$ref":"#/components/requestBodies/File"},
+                  "responses":{"200":{"$ref":"#/components/responses/Success"}}
+                }}}}
+                """.trimIndent()
+            )
+            private val path = document.path("/file")
+
+            @Test
+            fun `editing content replaces reusable bodies and responses`() {
+                path.operation("post") {
+                    requestBody {
+                        required(true)
+                        content { mediaType("text/plain") { schema { type("string") } } }
+                    }
+                    responses {
+                        response("200") {
+                            description("OK")
+                            content { mediaType("text/plain") { schema { type("string") } } }
+                        }
+                    }
+                }
+
+                val operation = jsonMapper.readTree(document.toJson()).at("/paths/~1file/post")
+                for (node in listOf(operation.path("requestBody"), operation.at("/responses/200"))) {
+                    assertThat(node.has($$"$ref")).isFalse()
+                    assertThat(node.at("/content/text~1plain/schema/type").asText()).isEqualTo("string")
+                }
+            }
+
+            @Test
+            fun `empty edits leave references intact`() {
+                val original = document.toJson()
+                path.operation("post") {
+                    requestBody {}
+                    responses { response("200") {} }
+                }
+                assertThat(document.toJson()).isEqualTo(original)
+            }
+
+            @Test
+            fun `required cannot override a request body reference`() {
+                val original = document.toJson()
+                assertThatThrownBy {
+                    path.operation("post") { requestBody { required(true) } }
+                }.isInstanceOf(IllegalStateException::class.java)
+                assertThat(document.toJson()).isEqualTo(original)
+            }
+
+            @Test
+            fun `headers cannot override a response reference`() {
+                val original = document.toJson()
+                assertThatThrownBy {
+                    path.operation("post") {
+                        responses {
+                            response("200") { headers { header("X-Id") { type("string") } } }
+                        }
+                    }
+                }.isInstanceOf(IllegalStateException::class.java)
+                assertThat(document.toJson()).isEqualTo(original)
+            }
+        }
+
+        @Test
+        fun `nested edits retain extensions links and examples`() {
+            val document = OpenApiSchemaBuilder.fromJson(
+                // language=json
+                """
+                {"paths":{"/file":{"post":{
+                  "requestBody":{"x-body":true,"content":{}},
+                  "responses":{"200":{"links":{},"x-response":true,"content":{"text/plain":{"examples":{},"x-media":true}}}}
+                }}}}
+                """.trimIndent()
+            )
+            document.path("/file").operation("post") {
+                requestBody { required(true) }
+                responses {
+                    response("200") {
+                        description("OK")
+                        content { mediaType("text/plain") {} }
+                    }
+                }
+            }
+            assertThat(document.toJson()).contains("x-body", "x-response", "x-media", "links", "examples")
+        }
+
+        @Test
+        fun `a single example replaces named examples on an existing media type`() {
+            val document = OpenApiSchemaBuilder.fromJson(
+                // language=json
+                """
+                {"paths":{"/file":{"post":{"requestBody":{"content":{
+                  "text/plain":{"examples":{"old":{"value":"old"}}},
+                  "application/json":{"examples":{"old":{"value":true}}}
+                }}}}}}
+                """.trimIndent()
+            )
+            document.path("/file").operation("post") {
+                requestBody {
+                    content {
+                        mediaType("text/plain") { example("new") }
+                        mediaType("application/json") { exampleJson(createArrayNode().add(1)) }
+                    }
+                }
+            }
+
+            val content = "$.paths['/file'].post.requestBody.content"
+            assertThatJson(document.toJson()).inPath("$content['text/plain']").isObject.containsOnlyKeys("example")
+            assertThatJson(document.toJson()).inPath("$content['application/json']").isObject.containsOnlyKeys("example")
+        }
+
+        @Test
+        fun `failed operation edit leaves the published document unchanged`() {
+            val schema = builder()
+            schema.path("/users").operation("get") {
+                tags("users")
+                parameters { parameter("limit", "query") { type("integer") } }
+                responses { response("200") { description("Original") } }
+            }
+            val before = schema.toJson()
+
+            assertThatThrownBy {
+                schema.path("/users").operation("get") {
+                    addTag("admin")
+                    parameters { parameter("name", "query") { type("string") } }
+                    responses { response("200") { description("Changed") } }
+                    error("Edit failed")
+                }
+            }.isInstanceOf(IllegalStateException::class.java)
+
+            assertThat(schema.toJson()).isEqualTo(before)
+        }
+
+        @Test
+        fun `operation field order is independent of configuration order`() {
+            val operation = OperationBuilder().apply {
+                security { securityRequirement("auth") }
+                deprecated(true)
+                callbacks { callback("event", "{url}", "post") { summary("Callback") } }
+                responses { response("200") { description("OK") } }
+                requestBody { description("Body") }
+                parameters { parameter("id", "path") { type("string") } }
+                summary("Summary")
+                tags("users")
+            }
+
+            assertThat(operation.build().fieldNames().asSequence().toList()).containsExactly(
+                "tags", "summary", "parameters", "requestBody", "responses", "callbacks", "deprecated", "security"
+            )
+        }
 
         @Test
         fun `should preserve all fields when reopening operation with empty lambda`() {
@@ -1168,7 +1536,7 @@ internal class OpenApiSchemaBuilderTest {
 
             @Test
             fun `should use content wrapper for parameter with complex type references`() {
-                val sorterDef = ClassDefinition(simpleName = "Sorter", fullName = "com.example.Sorter")
+                val sorterDef = OpenApiType(simpleName = "Sorter", fullName = "com.example.Sorter")
                 val schema = builder()
                 schema.path("/users").operation("get") {
                     parameters {
@@ -1383,6 +1751,36 @@ internal class OpenApiSchemaBuilderTest {
         inner class SecurityMerge {
 
             @Test
+            fun `an empty security block keeps inherited security`() {
+                val schema = builder().withGlobalSecurity("BearerAuth")
+                schema.path("/private").operation("get") { security {} }
+
+                assertThatJson(schema.toJson()).inPath("$.paths['/private'].get").isObject.doesNotContainKey("security")
+            }
+
+            @Test
+            fun `editing a summary preserves an explicit opt out from global security`() {
+                val schema = OpenApiSchemaBuilder.fromJson(
+                    // language=json
+                    """
+                    {
+                      "security": [{"auth": []}],
+                      "paths": {
+                        "/public": {"get": {"security": []}},
+                        "/private": {"get": {}}
+                      }
+                    }
+                    """
+                )
+                schema.path("/public").operation("get") { summary("Public") }
+                schema.path("/private").operation("get") { summary("Private") }
+
+                val document = schema.toJson()
+                assertThatJson(document).inPath("$.paths['/public'].get.security").isArray.isEmpty()
+                assertThatJson(document).inPath("$.paths['/private'].get").isObject.doesNotContainKey("security")
+            }
+
+            @Test
             fun `should append security requirements when reopening operation`() {
                 val schema = builder()
                 schema.path("/secure").operation("get") {
@@ -1496,7 +1894,6 @@ internal class OpenApiSchemaBuilderTest {
 
             val json = schema.toJson()
 
-            // Compile-time data preserved
             assertThatJson(json).inPath("$.paths['/users'].get.tags").isArray.containsExactly("users")
             assertThatJson(json).inPath("$.paths['/users'].get.summary").isEqualTo("Get users")
             assertThatJson(json).inPath("$.paths['/users'].get.operationId").isEqualTo("getUsers")
@@ -1505,7 +1902,6 @@ internal class OpenApiSchemaBuilderTest {
             assertThatJson(json).inPath("$.paths['/users'].get.responses['200'].content['application/json'].schema.\$ref")
                 .isEqualTo("#/components/schemas/User")
 
-            // Runtime additions
             assertThatJson(json).inPath("$.servers[0].url").isEqualTo("https://api.example.com")
             assertThatJson(json).inPath("$.components.securitySchemes.BearerAuth.scheme").isEqualTo("bearer")
             assertThatJson(json).inPath("$.paths['/users'].get.security[0].BearerAuth").isArray.isEmpty()

@@ -1,7 +1,8 @@
 package io.javalin.openapi.experimental.processor.shared
 
 import io.javalin.openapi.experimental.AnnotationProcessorContext
-import java.io.Writer
+import java.io.IOException
+import java.io.InputStream
 import javax.annotation.processing.Filer
 import javax.annotation.processing.FilerException
 import javax.annotation.processing.Messager
@@ -11,15 +12,19 @@ import javax.tools.Diagnostic.Kind.NOTE
 import javax.tools.FileObject
 import javax.tools.StandardLocation
 
+internal fun Filer.outputResource(path: String): InputStream? =
+    try {
+        getResource(StandardLocation.CLASS_OUTPUT, "", path).openInputStream()
+    } catch (_: IOException) {
+        null
+    }
+
 fun Filer.saveResource(context: AnnotationProcessorContext, name: String, content: String): FileObject? =
     try {
         val resource = createResource(StandardLocation.CLASS_OUTPUT, "", name)
-        resource.openWriter().use {
-            it.write(content)
-        }
+        resource.openOutputStream().use { it.write(content.toByteArray()) }
         resource
     } catch (_: FilerException) {
-        // file has been created during previous compilation phase
         null
     } catch (throwable: Throwable) {
         context.env.messager.printException(throwable)
@@ -42,27 +47,8 @@ fun Messager.printException(kind: Kind, throwable: Throwable) {
 
     printMessage(kind, error.toString())
 
-    if (throwable.cause != null) {
+    throwable.cause?.let { cause ->
         printMessage(kind, "---")
-        printException(throwable.cause!!)
+        printException(cause)
     }
-}
-
-class MessagerWriter(val context: AnnotationProcessorContext) : Writer() {
-
-    private val builder = StringBuilder()
-
-    override fun flush() {
-        context.env.messager.info(builder.toString())
-        builder.clear()
-    }
-
-    override fun write(cbuf: CharArray, off: Int, len: Int) {
-        builder.append(cbuf, off, len)
-    }
-
-    override fun close() {
-        flush()
-    }
-
 }

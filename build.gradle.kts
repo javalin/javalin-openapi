@@ -17,7 +17,7 @@ allprojects {
     apply(plugin = "maven-publish")
 
     group = "io.javalin.community.openapi"
-    version = "7.3.0"
+    version = "7.3.1-RC.1"
 
     repositories {
         mavenCentral()

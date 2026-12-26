@@ -34,6 +34,7 @@ internal class NamingStrategyTest : OpenApiAnnotationProcessorSpecification() {
         assertThat(translatePropertyName(OpenApiNamingStrategy.DEFAULT, "firstName")).isEqualTo("firstName")
         assertThat(translatePropertyName(OpenApiNamingStrategy.SNAKE_CASE, "firstName")).isEqualTo("first_name")
         assertThat(translatePropertyName(OpenApiNamingStrategy.SNAKE_CASE, "homeAddress")).isEqualTo("home_address")
+        assertThat(translatePropertyName(OpenApiNamingStrategy.KEBAB_CASE, "NOT_FOUND")).isEqualTo("not-found")
         assertThat(translatePropertyName(OpenApiNamingStrategy.KEBAB_CASE, "firstName")).isEqualTo("first-name")
         assertThat(translatePropertyName(OpenApiNamingStrategy.KEBAB_CASE, "homeAddress")).isEqualTo("home-address")
         assertThat(translatePropertyName(OpenApiNamingStrategy.SNAKE_CASE, "simple")).isEqualTo("simple")
@@ -85,8 +86,6 @@ internal class NamingStrategyTest : OpenApiAnnotationProcessorSpecification() {
             .doesNotContainKey("firstName")
             .doesNotContainKey("lastName")
     }
-
-    // Enum naming tests
 
     @OpenApiNaming(OpenApiNamingStrategy.SNAKE_CASE)
     private enum class SnakeCaseEnum {
@@ -147,8 +146,6 @@ internal class NamingStrategyTest : OpenApiAnnotationProcessorSpecification() {
             .isArray
             .isEqualTo(json("""["my-value", "customName"]"""))
     }
-
-    // Property naming override tests
 
     @OpenApiNaming(OpenApiNamingStrategy.SNAKE_CASE)
     private class NamingWithOverrideEntity(

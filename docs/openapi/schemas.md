@@ -8,17 +8,17 @@ The annotation processor automatically generates OpenAPI component schemas from 
 
 | Java Type | OpenAPI Type | Format |
 |-----------|-------------|--------|
-| `boolean` / `Boolean` | `boolean` | — |
+| `boolean` / `Boolean` | `boolean` | - |
 | `byte` / `Byte` | `integer` | `int32` |
 | `short` / `Short` | `integer` | `int32` |
 | `int` / `Integer` | `integer` | `int32` |
 | `long` / `Long` | `integer` | `int64` |
 | `float` / `Float` | `number` | `float` |
 | `double` / `Double` | `number` | `double` |
-| `char` / `Character` | `string` | — |
-| `String` | `string` | — |
-| `BigDecimal` | `string` | — |
-| `BigInteger` | `integer` | — |
+| `char` / `Character` | `string` | - |
+| `String` | `string` | - |
+| `BigDecimal` | `string` | - |
+| `BigInteger` | `integer` | - |
 | `UUID` | `string` | `uuid` |
 
 ### Date & Time Types
@@ -63,18 +63,22 @@ The annotation processor automatically generates OpenAPI component schemas from 
 
 ## Property Resolution
 
-By default, properties are resolved from getter methods following JavaBean conventions. The `get` / `is` prefix is stripped:
+By default, properties are resolved from getter methods following JavaBean conventions. For Java getters:
 
-- `getName()` → `name`
-- `isActive()` → `active`
+- `getName()` -> `name`
+- `isActive()` -> `active`
+
+A Kotlin Boolean property named `isActive` keeps its name. With Kapt, give value class properties an explicit JVM getter name, for example `@get:JvmName("getId") val id: UserId`.
 
 ### Java Records
 
 Record components are used directly as properties.
 
+With KSP, annotate any hand-written record accessor directly. If a Java record declares its own canonical or compact constructor, compile it separately or use APT/Kapt.
+
 ### Field-based Resolution
 
-Use `@OpenApiByFields` to resolve properties from fields instead of getters:
+Use `@OpenApiByFields` to include fields alongside getters:
 
 ```kotlin
 @OpenApiByFields(value = Visibility.PUBLIC)
@@ -85,6 +89,8 @@ class Config {
 ```
 
 The `value` parameter controls the minimum field visibility. Use `only = true` to ignore methods entirely.
+
+Use APT/Kapt for `@OpenApiByFields(only = true)` or `@OpenApiByFields(Visibility.PRIVATE)`. KSP rejects both settings.
 
 ## Property Annotations
 
@@ -102,7 +108,7 @@ fun getInternalId(): String = ...
 Force a property to appear in the `required` array:
 
 ```kotlin
-@OpenApiRequired
+@get:OpenApiRequired
 val name: String = ""
 ```
 
@@ -111,7 +117,7 @@ val name: String = ""
 Override the property name in the schema:
 
 ```kotlin
-@OpenApiName("user_name")
+@get:OpenApiName("user_name")
 val name: String = ""
 ```
 
@@ -120,7 +126,7 @@ val name: String = ""
 Add a description to a property or class:
 
 ```kotlin
-@OpenApiDescription("The user's display name")
+@get:OpenApiDescription("The user's display name")
 val name: String = ""
 ```
 
@@ -129,7 +135,7 @@ val name: String = ""
 Override the schema type for a property:
 
 ```kotlin
-@OpenApiPropertyType(definedBy = String::class)
+@get:OpenApiPropertyType(definedBy = String::class)
 val id: ObjectId = ObjectId()
 ```
 
@@ -138,7 +144,7 @@ val id: ObjectId = ObjectId()
 Mark a property as nullable. In OAS 3.1.0, nullable types use a type array instead of `"nullable": true`:
 
 ```kotlin
-@OpenApiNullable
+@get:OpenApiNullable
 val middleName: String? = null
 ```
 
@@ -175,7 +181,7 @@ Generic type parameters are resolved when used in concrete contexts. `Page<User>
 
 ## Custom Type Mappings
 
-Register custom type mappings in the [compile-time configuration](../advanced/configuration):
+Register custom type mappings in the [scripting configuration](../advanced/scripting):
 
 ```groovy
 configuration.simpleTypeMappings['org.bson.types.ObjectId'] = new SimpleType("string")

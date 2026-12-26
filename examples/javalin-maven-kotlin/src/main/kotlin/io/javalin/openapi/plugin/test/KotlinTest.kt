@@ -3,6 +3,8 @@ package io.javalin.openapi.plugin.test
 import io.javalin.Javalin
 import io.javalin.openapi.HttpMethod
 import io.javalin.openapi.OpenApi
+import io.javalin.openapi.OpenApiResponse
+import io.javalin.openapi.OpenApiStatus
 import io.javalin.openapi.plugin.OpenApiPlugin
 import io.javalin.openapi.plugin.swagger.SwaggerPlugin
 
@@ -11,10 +13,11 @@ import io.javalin.openapi.plugin.swagger.SwaggerPlugin
     summary = "Test summary",
     tags = ["test-tag"],
     methods = [HttpMethod.GET],
-    path = "/"
+    path = "/",
+    responses = [OpenApiResponse(status = OpenApiStatus.OK)],
 )
 fun main() {
-    Javalin.createAndStart { config ->
+    Javalin.start { config ->
         config.registerPlugin(
             OpenApiPlugin {
                 it.documentationPath = "/openapi"
@@ -27,5 +30,7 @@ fun main() {
                 it.documentationPath = "/openapi"
             }
         )
+
+        config.routes.get("/") { ctx -> ctx.status(200) }
     }
 }

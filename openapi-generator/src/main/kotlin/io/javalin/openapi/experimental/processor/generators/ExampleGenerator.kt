@@ -1,7 +1,7 @@
 package io.javalin.openapi.experimental.processor.generators
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.node.ObjectNode
+import com.fasterxml.jackson.databind.node.TextNode
 import io.javalin.openapi.NULL_STRING
 import io.javalin.openapi.OpenApiExampleProperty
 import io.javalin.openapi.experimental.processor.shared.createArrayNode
@@ -12,15 +12,26 @@ data class ExampleProperty(
     val name: String?,
     val value: String?,
     val raw: String?,
-    val objects: List<ExampleProperty>?
+    val objects: List<ExampleProperty>?,
 )
 
 fun OpenApiExampleProperty.toExampleProperty(): ExampleProperty =
     ExampleProperty(
-        name = this.name.takeIf { it != NULL_STRING },
-        value = this.value.takeIf { it != NULL_STRING },
-        raw = this.raw.takeIf { it != NULL_STRING },
-        objects = this.objects.map { it.toExampleProperty() }.takeIf { it.isNotEmpty() },
+        name = name.takeIf { it != NULL_STRING },
+        value = value.takeIf { it != NULL_STRING },
+        raw = raw.takeIf { it != NULL_STRING },
+        objects = objects.map { it.toExampleProperty() }.takeIf { it.isNotEmpty() },
+    )
+
+fun Map<String, Any?>.toExampleProperty(): ExampleProperty =
+    ExampleProperty(
+        name = (get("name") as? String)?.takeIf { it != NULL_STRING },
+        value = (get("value") as? String)?.takeIf { it != NULL_STRING },
+        raw = (get("raw") as? String)?.takeIf { it != NULL_STRING },
+        objects = (get("objects") as? List<*>)
+            ?.filterIsInstance<Map<String, Any?>>()
+            ?.map { it.toExampleProperty() }
+            ?.takeIf { it.isNotEmpty() },
     )
 
 object ExampleGenerator {
@@ -37,49 +48,43 @@ object ExampleGenerator {
         }
     }
 
-    fun generateFromExamples(examples: List<ExampleProperty>): GeneratorResult {
-        if (examples.isRawList()) {
-            val jsonArray = createArrayNode()
-            examples.forEach { jsonArray.add(it.value) }
-            return GeneratorResult(null, jsonArray)
-        }
+    fun generateFromExamples(examples: List<ExampleProperty>): GeneratorResult =
+        GeneratorResult(simpleValue = null, jsonElement = examples.toJson())
 
-        if (examples.isObjectList()) {
-            val jsonArray = createArrayNode()
-            examples.forEach { jsonArray.add(it.toSimpleExampleValue().jsonElement!!) }
-            return GeneratorResult(null, jsonArray)
-        }
-
-        return GeneratorResult(null, examples.toJsonObject())
-    }
-
-    private fun ExampleProperty.toSimpleExampleValue(): GeneratorResult =
+    private fun ExampleProperty.toJson(): JsonNode =
         when {
-            this.value != null -> GeneratorResult(this.value, null)
-            this.objects?.isNotEmpty() == true -> generateFromExamples(this.objects)
-            this.raw != null -> GeneratorResult(null, jsonMapper.readTree(this.raw))
+            value != null -> TextNode.valueOf(value)
+            objects?.isNotEmpty() == true -> objects.toJson()
+            raw != null -> jsonMapper.readTree(raw)
             else -> throw IllegalArgumentException("Example object must have value, raw value or objects ($this)")
         }
 
-    private fun List<ExampleProperty>.toJsonObject(): ObjectNode {
-        val jsonObject = createObjectNode()
-        this.forEach {
-            val result = it.toSimpleExampleValue()
-            if (it.name == null) {
-                throw IllegalArgumentException("Example object must have a name ($it)")
+    internal fun List<ExampleProperty>.toJson(): JsonNode =
+        when {
+            isRawList() || isObjectList() -> createArrayNode().also { array ->
+                forEach { array.add(it.toJson()) }
             }
-            when {
-                result.simpleValue != null -> jsonObject.put(it.name, result.simpleValue)
-                result.jsonElement != null -> jsonObject.set<JsonNode>(it.name, result.jsonElement)
+            else -> createObjectNode().also { objectNode ->
+                forEach { example ->
+                    val value = example.toJson()
+                    require(example.name != null) { "Example object must have a name ($example)" }
+                    objectNode.set<JsonNode>(example.name, value)
+                }
             }
         }
-        return jsonObject
-    }
 
     private fun List<ExampleProperty>.isObjectList(): Boolean =
-        this.isNotEmpty() && this.all { it.name == null && it.value == null && it.objects?.isNotEmpty() ?: false }
+        isNotEmpty() && all { example ->
+            example.name == null &&
+                example.value == null &&
+                example.objects?.isNotEmpty() == true
+        }
 
     private fun List<ExampleProperty>.isRawList(): Boolean =
-        this.isNotEmpty() && this.all { it.name == null && it.value != null && it.objects?.isEmpty() ?: true }
+        isNotEmpty() && all { example ->
+            example.name == null &&
+                example.value != null &&
+                example.objects.isNullOrEmpty()
+        }
 
 }

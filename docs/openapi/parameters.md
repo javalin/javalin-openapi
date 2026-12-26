@@ -4,6 +4,8 @@ Use `@OpenApiParam` to describe path, query, header, and cookie parameters.
 
 ## Path Parameters
 
+Each `{name}` or `<name>` in the path is a required string parameter by default. Use `pathParams` to specify another type or add a description.
+
 ```kotlin
 @OpenApi(
     path = "/users/{userId}/posts/{postId}",
@@ -11,13 +13,11 @@ Use `@OpenApiParam` to describe path, query, header, and cookie parameters.
         OpenApiParam(
             name = "userId",
             type = Long::class,
-            required = true,
             description = "The user ID"
         ),
         OpenApiParam(
             name = "postId",
-            type = Long::class,
-            required = true
+            type = Long::class
         )
     ]
 )
@@ -83,10 +83,10 @@ Use `@OpenApiParam` to describe path, query, header, and cookie parameters.
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `name` | `String` | — | Parameter name (required) |
+| `name` | `String` | - | Parameter name (required) |
 | `type` | `KClass<*>` | `String::class` | Parameter type |
-| `description` | `String` | — | Description |
+| `description` | `String` | - | Description |
 | `deprecated` | `Boolean` | `false` | Mark as deprecated |
 | `required` | `Boolean` | `false` | Mark as required |
-| `allowEmptyValue` | `Boolean` | `false` | Allow empty values |
+| `allowEmptyValue` | `Boolean` | `false` | Allow empty values for query parameters only |
 | `example` | `String` | `""` | Example value |
