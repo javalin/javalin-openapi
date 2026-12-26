@@ -2,5 +2,5 @@ description = "Introspection KSP | Kotlin Symbol Processing TypeIntrospector bac
 
 dependencies {
     api(project(":introspection:introspection-api"))
-    implementation(libs.ksp.symbol.processing.api)
+    api(libs.ksp.symbol.processing.api)
 }

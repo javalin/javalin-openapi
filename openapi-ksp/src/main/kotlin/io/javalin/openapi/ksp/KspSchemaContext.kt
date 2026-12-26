@@ -7,8 +7,9 @@ import io.javalin.introspection.AnnotationSet
 import io.javalin.introspection.PropertyProjection
 import io.javalin.introspection.ksp.KspTypeIntrospector
 import io.javalin.openapi.OpenApiByFields
-import io.javalin.openapi.experimental.SchemaGenerationContext
+import io.javalin.openapi.Visibility
 import io.javalin.openapi.experimental.OpenApiType
+import io.javalin.openapi.experimental.SchemaGenerationContext
 
 internal class KspSchemaContext(
     resolver: Resolver,
@@ -26,7 +27,7 @@ internal class KspSchemaContext(
         val byFields = annotationsOf(type).find(OpenApiByFields::class.java)
         val unsupported = when {
             byFields?.get("only")?.asBoolean() == true -> "only = true"
-            byFields?.get("value")?.asString() == "PRIVATE" -> "Visibility.PRIVATE"
+            byFields?.get("value")?.asString() == Visibility.PRIVATE.name -> "Visibility.PRIVATE"
             else -> return super.propertiesOf(type)
         }
         logger.error("KSP does not support @OpenApiByFields($unsupported) on ${type.fullName}. Use APT/Kapt for Java field access.")

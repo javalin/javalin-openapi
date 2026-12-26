@@ -10,6 +10,7 @@ import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import io.javalin.introspection.ksp.UnresolvedTypeException
+import io.javalin.introspection.ksp.UnsupportedRecordException
 import io.javalin.openapi.JsonSchema
 import io.javalin.openapi.OpenApi
 import io.javalin.openapi.OpenApis
@@ -60,6 +61,10 @@ class OpenApiSymbolProcessor(
         } catch (failure: UnresolvedTypeException) {
             this.unresolved = failure.type
             return (schemas + routes).distinct()
+        } catch (failure: UnsupportedRecordException) {
+            logger.error(
+                "KSP cannot read record component annotations on ${failure.type}. Use APT/Kapt or compile the record separately."
+            )
         }
         return emptyList()
     }

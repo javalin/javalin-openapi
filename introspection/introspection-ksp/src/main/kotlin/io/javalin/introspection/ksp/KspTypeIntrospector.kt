@@ -1,6 +1,8 @@
 package io.javalin.introspection.ksp
 
 import com.google.devtools.ksp.KspExperimental
+import com.google.devtools.ksp.getConstructors
+import com.google.devtools.ksp.getDeclaredFunctions
 import com.google.devtools.ksp.getVisibility
 import com.google.devtools.ksp.processing.Resolver
 import com.google.devtools.ksp.symbol.ClassKind
@@ -9,6 +11,7 @@ import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.KSDeclarationContainer
+import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.google.devtools.ksp.symbol.KSType
 import com.google.devtools.ksp.symbol.KSTypeAlias
 import com.google.devtools.ksp.symbol.KSTypeArgument
@@ -38,6 +41,8 @@ import io.javalin.introspection.repeatedAnnotations
 import java.lang.annotation.Inherited
 
 class UnresolvedTypeException(val type: String) : RuntimeException(type)
+
+class UnsupportedRecordException(val type: String) : RuntimeException(type)
 
 class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospector {
 
@@ -199,6 +204,42 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
     private fun builtin(qualifiedName: String): KSType? =
         resolver.getClassDeclarationByName(resolver.getKSNameFromString(qualifiedName))?.asStarProjectedType()
 
+    private fun KSFunctionDeclaration.returnTypeFor(receiver: KSType?): KSType? =
+        when {
+            receiver != null -> asMemberOf(receiver).returnType
+            else -> returnType?.resolve()
+        }
+
+    private fun KSClassDeclaration.recordComponents(receiver: KSType?): List<PropertyProjection> {
+        if (origin != Origin.JAVA && origin != Origin.JAVA_LIB) return emptyList()
+        if (superTypes.none { it.resolve().declaration.qualifiedName?.asString() == "java.lang.Record" }) return emptyList()
+
+        val name = qualifiedName?.asString() ?: simpleName.asString()
+        val constructor = primaryConstructor
+            ?: getConstructors().firstOrNull { it.origin == Origin.SYNTHETIC }
+            ?: throw UnsupportedRecordException(name)
+
+        val accessors =
+            getDeclaredFunctions()
+                .filter { it.parameters.isEmpty() && Modifier.JAVA_STATIC !in it.modifiers }
+                .associateBy { it.simpleName }
+
+        return constructor.parameters.map { component ->
+            val accessor = accessors[component.name] ?: throw UnsupportedRecordException(name)
+            val type = accessor.returnTypeFor(receiver) ?: throw UnsupportedRecordException(name)
+            PropertyProjection(
+                name = accessor.simpleName.asString(),
+                type = resolve(type),
+                accessor = Accessor.RECORD_COMPONENT,
+                nullable = type.nullable(),
+                visibility = MemberVisibility.PUBLIC,
+                transient = false,
+                source = accessor,
+                annotations = KspAnnotations(listOf(accessor, component)),
+            )
+        }
+    }
+
     private inner class Definition(
         private val type: KSType,
         generics: List<ClassDefinition>,
@@ -318,6 +359,8 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                     }
                     .toList()
 
+            val components = declaration.recordComponents(receiver)
+            val componentNames = components.map { it.name }
             val getters =
                 declaration
                     .getAllFunctions()
@@ -327,16 +370,16 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                     .filterNot { it.isStaticGetter() }
                     .mapNotNull { function ->
                         val name = resolver.getJvmName(function) ?: function.simpleName.asString()
-                        if (!function.isGetter(name)) return@mapNotNull null
-                        val returnType = when {
-                            receiver != null -> function.asMemberOf(receiver).returnType
-                            else -> function.returnType?.resolve()
-                        } ?: return@mapNotNull null
+                        if (name in componentNames || !function.isGetter(name)) return@mapNotNull null
+                        val returnType = function.returnTypeFor(receiver) ?: return@mapNotNull null
                         if (returnType.declaration.qualifiedName?.asString() == "kotlin.Unit" && !returnType.isMarkedNullable) {
                             return@mapNotNull null
                         }
+
+                        val propertyName = getterName(name, returnType, function.parentDeclaration?.origin)
+                        if (propertyName in componentNames) return@mapNotNull null
                         PropertyProjection(
-                            name = getterName(name, returnType, function.parentDeclaration?.origin),
+                            name = propertyName,
                             type = resolve(returnType),
                             accessor = Accessor.GETTER,
                             nullable = returnType.nullable(),
@@ -348,7 +391,7 @@ class KspTypeIntrospector(private val resolver: Resolver) : CompileTimeIntrospec
                     }
                     .toList()
 
-            return properties + getters
+            return components + properties + getters
         }
     }
 

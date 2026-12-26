@@ -74,6 +74,8 @@ A Kotlin Boolean property named `isActive` keeps its name. With Kapt, give value
 
 Record components are used directly as properties.
 
+With KSP, annotate any hand-written record accessor directly. If a Java record declares its own canonical or compact constructor, compile it separately or use APT/Kapt.
+
 ### Field-based Resolution
 
 Use `@OpenApiByFields` to include fields alongside getters:

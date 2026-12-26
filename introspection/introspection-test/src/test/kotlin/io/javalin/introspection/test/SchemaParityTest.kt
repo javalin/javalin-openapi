@@ -31,6 +31,7 @@ class SchemaParityTest {
     private val source = SourceFile.kotlin("Models.kt", """
         package parity
 
+        import io.javalin.introspection.test.RecordEntry
         import io.javalin.openapi.*
         import java.util.Optional
         import kotlin.reflect.KClass
@@ -71,6 +72,12 @@ class SchemaParityTest {
         )
 
         class Child(val id: Int)
+
+        @JsonSchema
+        class RecordResponse(
+            @get:OpenApiRequired
+            val entry: RecordEntry<Child>,
+        )
 
         @JvmInline
         value class UserId(val value: String) {
@@ -458,6 +465,11 @@ class SchemaParityTest {
             @OpenApiRequired
             String name
         ) {
+            public AnnotatedRecord(boolean isActive, String getToken, String secret, String name, int extra) {
+                this(isActive, getToken, secret, name);
+            }
+
+            public int extra() { return 1; }
             @OpenApiPropertyType(definedBy = String.class)
             public int getCode() { return 1; }
             public String getLabel() { return ""; }
@@ -795,12 +807,19 @@ class SchemaParityTest {
     }
 
     @Test
-    fun `Java record annotations and extra getters agree between AP and reflection`() {
-        val apSchema = jsonMapper.readTree(ap.resources.resolve("json-schemes/parity.AnnotatedRecord"))
-        assertThat(runtimeSchema("AnnotatedRecord")).isEqualTo(apSchema)
-        assertThat(apSchema.path("properties").fieldNames().asSequence().toList())
+    fun `Java record annotations and extra getters agree across backends`() {
+        val record = schema("AnnotatedRecord")
+        assertThat(record.path("properties").fieldNames().asSequence().toList())
             .containsExactlyInAnyOrder("display_name", "label", "isActive", "getToken", "code")
-        assertThat(apSchema.path("required").map { it.asText() }).containsExactlyInAnyOrder("isActive", "display_name")
+        assertThat(record.path("required").map { it.asText() }).containsExactlyInAnyOrder("isActive", "display_name")
+    }
+
+    @Test
+    fun `Kotlin properties resolve type arguments of precompiled Java records`() {
+        val entry = schema("RecordResponse").at("/properties/entry")
+        assertThat(entry.path("properties").has("secret")).isFalse()
+        assertThat(entry.at("/properties/key/format").asText()).isEqualTo("int64")
+        assertThat(entry.at("/properties/value/properties/id/type").asText()).isEqualTo("integer")
     }
 
     @Test

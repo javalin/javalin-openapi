@@ -9,6 +9,7 @@ dependencies {
     testImplementation(libs.ksp.symbol.processing.api)
     testImplementation(libs.kctfork.core)
     testImplementation(libs.kctfork.ksp)
+    testRuntimeOnly(libs.ksp.symbol.processing.aa.embeddable)
 
     testImplementation(libs.junit.jupiter.api)
     testImplementation(libs.junit.jupiter.engine)

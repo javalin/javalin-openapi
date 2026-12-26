@@ -3,10 +3,10 @@ description = "Javalin OpenAPI KSP | Kotlin Symbol Processing backend for OpenAP
 dependencies {
     api(project(":openapi-generator"))
     api(project(":introspection:introspection-ksp"))
-    api(libs.ksp.symbol.processing.api)
 
     testImplementation(libs.kctfork.core)
     testImplementation(libs.kctfork.ksp)
+    testRuntimeOnly(libs.ksp.symbol.processing.aa.embeddable)
     testImplementation(libs.junit.jupiter.api)
     testImplementation(libs.junit.jupiter.engine)
     testRuntimeOnly(libs.junit.platform.launcher)

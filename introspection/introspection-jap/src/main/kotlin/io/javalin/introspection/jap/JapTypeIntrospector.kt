@@ -88,8 +88,7 @@ class JapTypeIntrospector(
                         current = types.directSupertypes(current).filterIsInstance<DeclaredType>()
                             .firstOrNull { types.isAssignable(types.erasure(it), target) } ?: break
                     }
-                    val arguments = (current as DeclaredType).typeArguments
-                    val argument = arguments.getOrElse(index) { objectMirror() }
+                    val argument = current.typeArguments.getOrElse(index) { objectMirror() }
                     return resolve(argument, visiting = visiting + mirror)
                 }
 

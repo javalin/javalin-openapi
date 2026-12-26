@@ -260,6 +260,27 @@ class OpenApiSymbolProcessorTest {
     }
 
     @Test
+    fun `rejects source records when a compact constructor hides component annotations`() {
+        val (_, result) = compileRaw(
+            SourceFile.java(
+                "Account.java",
+                """
+                package app;
+                import io.javalin.openapi.*;
+
+                @JsonSchema
+                public record Account(String name, @OpenApiIgnore String secret) {
+                    public Account { name = name.trim(); }
+                }
+                """.trimIndent()
+            )
+        )
+
+        assertThat(result.exitCode).isEqualTo(KotlinCompilation.ExitCode.COMPILATION_ERROR)
+        assertThat(result.messages).contains("KSP cannot read record component annotations on app.Account")
+    }
+
+    @Test
     fun `fails loudly for OpenApiByFields only true`() {
         val (_, result) = compileRaw(
             SourceFile.kotlin(
